@@ -1,14 +1,21 @@
 /* Group Calendar service worker: offline shell cache + Web Push handling. */
 
-const CACHE = "gc-shell-v23";
+// Bump BUILD together with the ?v= numbers in index.html.
+const BUILD = "24";
+const CACHE = `gc-shell-v${BUILD}`;
 const SHELL = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
+  `./styles.css?v=${BUILD}`,
+  `./app.js?v=${BUILD}`,
   "./config.js",
   "./manifest.webmanifest",
   "./icons/icon.svg",
+  "./icons/icon-192.png",
+  "./fonts/cormorant-garamond-latin-600-normal.woff2",
+  "./fonts/lora-latin-wght-normal.woff2",
+  "./fonts/lora-latin-wght-italic.woff2",
+  "./lib/ui.js",
   "./lib/supabase.js",
   "./lib/tz.js",
   "./lib/recurrence.js",
@@ -36,6 +43,9 @@ self.addEventListener("activate", (event) => {
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+      // Pages opened before this update compare this with their own build.
+      .then(() => self.clients.matchAll({ type: "window" }))
+      .then((list) => list.forEach((c) => c.postMessage({ type: "version", build: BUILD })))
   );
 });
 
@@ -83,7 +93,7 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("push", (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_) { data = {}; }
-  const title = data.title || "Group Calendar";
+  const title = data.title || "Connection Group";
   const options = {
     body: data.body || "",
     icon: "./icons/icon-192.png",

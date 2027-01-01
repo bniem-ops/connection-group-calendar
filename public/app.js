@@ -1,6 +1,6 @@
-// Connection Group Calendar - app entry / wiring.
-// Mobile: month grid + swappable day section (design 1a). >=1100px: three-column
-// admin layout (2c) with a slide-in composer (2d).
+// Connection Group - app entry / wiring.
+// Phones: three tabs (calendar, reading, chat) with bottom sheets on top.
+// >=1100px: categories, month and week side by side; chat and reading slide in.
 
 import { supabase } from "./lib/supabase.js";
 import { GROUP_TIMEZONE } from "./config.js";
@@ -15,7 +15,7 @@ import {
   fetchReactions, addReaction, removeReaction,
   fetchMe, markRead, setMuted,
 } from "./lib/chat.js";
-import { monthGridDays, weekOf, addDays, startOfWeek } from "./lib/calendar.js";
+import { monthGridDays, weekOf, addDays } from "./lib/calendar.js";
 import {
   fetchReadings, addReading, updateReading, deleteReading, subscribeReadings,
   fetchActivePlan,
@@ -35,6 +35,9 @@ import {
   hasGroupAccess, joinGroup, fetchInviteCode, newInviteCode, inviteLink, takeCodeFromUrl,
   fetchReminderLastRun,
 } from "./lib/access.js";
+import {
+  icon, hydrateIcons, avatar, haptic, openSheet, closeSheet, toast, confirmSheet, askSheet, actionSheet,
+} from "./lib/ui.js";
 import { fieldsToInstant, ymd, zonedParts, formatTime, formatDateTime } from "./lib/tz.js";
 
 const $ = (s) => document.querySelector(s);
@@ -45,6 +48,13 @@ const SMOOTH = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" :
 const isDesktop = () => matchMedia("(min-width: 1100px)").matches;
 
 const state = {
+  ready: false,                     // signed in, allowed in, first load done
+  loaded: false,                    // has anything to show (fresh or cached)
+  loadFailed: false,
+  linkSent: false,                  // admin sign-in email just sent
+  justAnswered: null,               // RSVP key to animate on its next render
+  agendaCount: 5,                   // rows shown under "Coming up"
+
   todayStr: "",
   visible: { year: 0, month: 0 },   // 1-12
   selectedDate: "",
@@ -81,7 +91,7 @@ const state = {
     loaded: false, msgs: [], reax: [], unsub: null,
     muted: false, lastReadAt: null,
     attach: null,            // draft: { eventId, occurrenceDate }
-    attachExpanded: false,
+    seen: null,              // ids already drawn, so only new messages animate
   },
   reading: {
     sub: "today",            // "today" | "plan"
@@ -99,20 +109,8 @@ const state = {
 const el = (t, c, txt) => { const n = document.createElement(t); if (c) n.className = c; if (txt != null) n.textContent = txt; return n; };
 const pad = (n) => String(n).padStart(2, "0");
 const catById = (id) => state.categories.find((c) => c.id === id);
-const catColor = (id) => (catById(id) ? catById(id).color : "#7d5411");
+const catColor = (id) => (catById(id) ? catById(id).color : "#8c8375");
 const catName = (id) => (catById(id) ? catById(id).name : "Uncategorized");
-// Exact small-caps label shades from the handoff, keyed by the dot color.
-// Anything not in the table falls back to a darkened step.
-const LABEL_SHADE = {
-  "#b68235": "#7d5411", "#a35a6b": "#8a4a59", "#4a6670": "#3d5560",
-  "#9c4f2f": "#8a4526", "#5f7042": "#4a5a33", "#3f6b5c": "#33574a",
-  "#7b6ca8": "#655691", "#7d5411": "#7d5411",
-};
-const catTextColor = (id) => {
-  const c = catById(id);
-  if (!c) return "#7d5411";
-  return LABEL_SHADE[String(c.color).toLowerCase()] || darken(c.color, 0.62);
-};
 const occKey = (o) => `${o.event.id}:${o.date}`;
 const splitKey = (k) => { const i = k.lastIndexOf(":"); return [k.slice(0, i), k.slice(i + 1)]; };
 // Anyone with a session can add events; you can change your own, admins any.
@@ -120,28 +118,37 @@ const canEditEvent = (ev) => state.isAdmin || !!(ev && ev.created_by && ev.creat
 const eventCreatorName = (ev) => (ev && ev.created_by ? state.members.get(ev.created_by) || null : null);
 const dayNum = (dstr) => Number(dstr.slice(8, 10));
 
-function darken(hex, f) {
-  const n = String(hex).replace("#", "");
-  if (n.length !== 6) return hex;
-  const p = (i) => parseInt(n.slice(i, i + 2), 16);
-  const h = (x) => Math.max(0, Math.min(255, Math.round(x * f))).toString(16).padStart(2, "0");
-  return `#${h(p(0))}${h(p(2))}${h(p(4))}`;
-}
-function hexToRgba(hex, a) {
-  const n = String(hex).replace("#", "");
-  if (n.length !== 6) return `rgba(182,130,53,${a})`;
-  const p = (i) => parseInt(n.slice(i, i + 2), 16);
-  return `rgba(${p(0)},${p(2)},${p(4)},${a})`;
-}
+// Everything colored by category reads the --cat custom property.
+const setCat = (node, id) => { node.style.setProperty("--cat", catColor(id)); return node; };
+const catLabel = (id) => setCat(el("span", "catlabel", catName(id)), id);
+const btn = (cls, text, onclick, iconName) => {
+  const b = el("button", cls);
+  b.type = "button";
+  if (iconName) b.appendChild(icon(iconName, 18));
+  if (text) b.append(text);
+  b.onclick = onclick;
+  return b;
+};
+const iconBtn = (name, label, onclick, size) => {
+  const b = btn("iconbtn", "", onclick);
+  b.appendChild(icon(name, size));
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  return b;
+};
+const fmtDate = (dateStr, opts) =>
+  new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, ...opts }).format(fieldsToInstant(dateStr, "12:00"));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
 function shortTime(date) {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: GROUP_TIMEZONE, hour: "numeric", minute: "2-digit", hour12: true }).formatToParts(date);
-  const g = (t) => (parts.find((z) => z.type === t) || {}).value || "";
-  return `${g("hour")}:${g("minute")}${g("dayPeriod").toLowerCase().startsWith("p") ? "p" : "a"}`;
+  return new Intl.DateTimeFormat("en-US", { timeZone: GROUP_TIMEZONE, hour: "numeric", minute: "2-digit", hour12: true })
+    .format(date).replace(":00", "").replace(/\s/g, " ");
 }
 function timeLabel(occ) {
-  const ev = occ.event;
-  if (ev.all_day) return "All day";
-  return occ.end ? `${shortTime(occ.start)} – ${shortTime(occ.end)}` : shortTime(occ.start);
+  if (occ.event.all_day) return "All day";
+  if (!occ.end) return shortTime(occ.start);
+  const a = shortTime(occ.start), b = shortTime(occ.end);
+  // "7 – 9 PM" when both halves share AM/PM.
+  return `${a.slice(-2) === b.slice(-2) ? a.slice(0, -3) : a} – ${b}`;
 }
 function longDate(date) {
   return new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, weekday: "short", month: "short", day: "numeric" }).format(date);
@@ -175,9 +182,11 @@ function escapeHtml(s) {
 }
 function friendly(e) {
   const m = (e && (e.message || e.error_description || e.msg)) || String(e);
-  if (/row-level security|permission denied|violates/i.test(m)) return "The server rejected that - your account isn't allowed to make this change.";
+  if (/row-level security|permission denied|violates/i.test(m)) return "Your account isn't allowed to make that change.";
+  if (/failed to fetch|networkerror|load failed/i.test(m)) return "Couldn't reach the server. Check your connection and try again.";
   return m;
 }
+const oops = (e) => toast(friendly(e), { kind: "error" });
 function setStatus(msg) { $("#status-line").textContent = msg || `Times shown in ${tzAbbrev()}`; }
 
 // ---------- data ----------
@@ -187,12 +196,48 @@ async function loadData() {
     state.categories = cats;
     state.events = evs;
     await loadRsvpData();
+    state.loaded = true;
+    state.loadFailed = false;
+    saveCache();
     renderAll();
     setStatus();
   } catch (e) {
     console.error(e);
-    setStatus("Could not load data. Check public/config.js and that the SQL was run.");
+    if (state.loaded) { toast("Couldn't refresh. Showing what was saved last.", { kind: "error" }); return; }
+    state.loadFailed = true;
+    renderAll();
   }
+}
+
+// ---------- last-known data ----------
+// Kept on the device so the app opens straight to the calendar, online or not,
+// while the fresh copy loads. Cleared when this person has no access.
+const CACHE_KEY = "gc.cache.v1";
+const CACHED = ["categories", "events", "rsvps", "readings", "signups"];
+function saveCache() {
+  try {
+    const c = { uid: state.myUserId, members: [...state.members] };
+    for (const k of CACHED) c[k] = state[k];
+    localStorage.setItem(CACHE_KEY, JSON.stringify(c));
+  } catch { /* storage full or blocked: the app just opens cold */ }
+}
+function restoreCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY));
+    if (!c || !c.uid) return;
+    for (const k of CACHED) state[k] = c[k] || [];
+    state.members = new Map(c.members);
+    state.myUserId = c.uid;
+    state.loaded = true;
+    recomputeRsvp(); recomputeReadings(); recomputeSignups();
+  } catch { dropCache(); }
+}
+function dropCache() {
+  try { localStorage.removeItem(CACHE_KEY); } catch { /* ignore */ }
+  for (const k of CACHED) state[k] = [];
+  state.members = new Map();
+  state.loaded = false;
+  recomputeRsvp(); recomputeReadings(); recomputeSignups();
 }
 async function loadRsvpData() {
   if (!state.myUserId) return;
@@ -234,7 +279,7 @@ async function removeSignupRow(r) {
     state.signups.push(snap);
     recomputeSignups();
     refreshSignupViews(r.event_id);
-    alert(friendly(e));
+    oops(e);
   }
 }
 function refreshSignupViews(eventId) {
@@ -267,10 +312,10 @@ function recomputeRsvp() {
   for (const r of state.rsvps) {
     const key = `${r.event_id}:${r.occurrence_date}`;
     let c = state.rsvpCounts.get(key);
-    if (!c) { c = { yes: 0, no: 0, yesNames: [], noNames: [], noteBits: [] }; state.rsvpCounts.set(key, c); }
-    const nm = state.members.get(r.user_id) || "Someone";
-    if (r.status === "yes") { c.yes++; c.yesNames.push(nm); } else { c.no++; c.noNames.push(nm); }
-    if (r.note) { const t = r.note.trim(); c.noteBits.push(`${t.charAt(0).toUpperCase()}${t.slice(1)} — ${nm}`); }
+    if (!c) { c = { yes: 0, no: 0, going: [], notes: [] }; state.rsvpCounts.set(key, c); }
+    const who = { uid: r.user_id, name: state.members.get(r.user_id) || "Someone" };
+    if (r.status === "yes") { c.yes++; c.going.push(who); } else c.no++;
+    if (r.note) { const t = r.note.trim(); c.notes.push({ ...who, text: t.charAt(0).toUpperCase() + t.slice(1) }); }
     if (r.user_id === state.myUserId) state.rsvpMine.set(key, r.status);
   }
 }
@@ -312,6 +357,7 @@ function renderAll() {
   renderNextUp();
   renderLeftRail();
   renderWeekRail();
+  refreshMe();
 }
 
 function renderMonthBar() {
@@ -319,7 +365,7 @@ function renderMonthBar() {
   $("#month-label").innerHTML = `${escapeHtml(month)} <span class="yr">${year}</span>`;
   const t = state.todayStr.split("-").map(Number);
   const isCurrent = t[0] === state.visible.year && t[1] === state.visible.month;
-  $("#btn-today").hidden = isCurrent;
+  $("#btn-today").hidden = isCurrent && state.selectedDate === state.todayStr;
 }
 
 const WD_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -338,74 +384,83 @@ function renderGrid(days) {
   const host = $("#grid");
   host.innerHTML = "";
   const desktop = isDesktop();
-  const selWeek = weekOf(state.selectedDate).days;
   const { month } = state.visible;
+  const inMonth = (d) => Number(d.dateStr.slice(5, 7)) === month;
+  // Drop trailing weeks that belong entirely to next month.
+  while (!days.slice(-7).some(inMonth)) days = days.slice(0, -7);
 
-  for (const d of days) {
+  days.forEach((d, idx) => {
     const list = state.occByDate.get(d.dateStr) || [];
-    const inMonth = Number(d.dateStr.slice(5, 7)) === month;
     const isToday = d.dateStr === state.todayStr;
     const isSel = d.dateStr === state.selectedDate;
 
-    const cell = el("div", "cell");
+    // On phones the whole cell is the button; on desktop it holds its own.
+    const cell = el(desktop ? "div" : "button", "cell");
+    const label = fmtDate(d.dateStr, { weekday: "long", month: "long", day: "numeric" }) +
+      (list.length ? `, ${plural(list.length, "event")}` : "");
     cell.dataset.date = d.dateStr;
-    cell.setAttribute("role", "gridcell");
-    cell.tabIndex = -1;
-    if (!inMonth) cell.classList.add("cell--out");
+    if (!inMonth(d)) cell.classList.add("cell--out");
     if (isToday) cell.classList.add("cell--today");
-    if (isSel && !isToday) cell.classList.add("cell--sel");
-    if (isSel && isToday) cell.classList.add("cell--sel");
-    if (desktop && selWeek.includes(d.dateStr)) cell.classList.add("cell--selweek");
+    if (isSel) cell.classList.add("cell--sel");
+    if (idx >= days.length - 7) cell.classList.add("cell--lastrow");
 
-    cell.appendChild(el("span", "cell__num", String(d.day)));
-    if (desktop && isToday) cell.appendChild(el("span", "cell__todaytag", "Today"));
+    const num = el(desktop ? "button" : "span", "cell__num", String(d.day));
+    cell.appendChild(num);
+    const ctl = desktop ? num : cell;
+    ctl.type = "button";
+    ctl.setAttribute("aria-label", label);
+    ctl.setAttribute("aria-pressed", isSel ? "true" : "false");
+    if (isToday) ctl.setAttribute("aria-current", "date");
 
-    // mobile: up to 3 category dots
-    const dots = el("span", "cell__dots");
-    list.slice(0, 3).forEach((o) => {
-      const i = el("i"); i.style.background = catColor(o.event.category_id); dots.appendChild(i);
-    });
-    cell.appendChild(dots);
-
-    // desktop: up to 2 chips + "+N more"
     if (desktop) {
       const chips = el("span", "cell__chips");
-      list.slice(0, 2).forEach((o) => chips.appendChild(buildChip(o)));
+      const room = list.length > 3 ? 2 : 3;
+      list.slice(0, room).forEach((o) => chips.appendChild(buildChip(o, list.length > 1)));
+      if (list.length > room) chips.appendChild(el("span", "cell__more", `${list.length - room} more`));
       cell.appendChild(chips);
-      if (list.length > 2) cell.appendChild(el("span", "cell__more", `+${list.length - 2} more`));
-      const plus = el("span", "cell__plus", "+");
+      const plus = btn("cell__plus", "", (e) => { e.stopPropagation(); selectDate(d.dateStr); startNewEvent(d.dateStr); }, "plus");
+      plus.setAttribute("aria-label", `Add an event on ${fmtDate(d.dateStr, { month: "long", day: "numeric" })}`);
       plus.title = "Add an event on this day";
-      plus.addEventListener("click", (e) => { e.stopPropagation(); selectDate(d.dateStr); startNewEvent(d.dateStr); });
       cell.appendChild(plus);
       // Drop target for drag-to-reschedule; onChipDrop re-checks ownership.
       cell.addEventListener("dragover", (e) => { e.preventDefault(); cell.classList.add("cell--drop"); });
       cell.addEventListener("dragleave", () => cell.classList.remove("cell--drop"));
       cell.addEventListener("drop", (e) => onChipDrop(e, cell));
+      cell.addEventListener("dblclick", (e) => { if (!e.target.closest(".chip")) startNewEvent(d.dateStr); });
+    } else {
+      const dots = el("span", "cell__dots");
+      list.slice(0, 3).forEach((o) => {
+        const i = el("i"); i.style.background = catColor(o.event.category_id); dots.appendChild(i);
+      });
+      cell.appendChild(dots);
     }
 
     cell.addEventListener("click", (e) => {
-      if (e.target.closest(".chip")) return;
+      if (e.target.closest(".chip, .cell__plus")) return;
       selectDate(d.dateStr);
-      // admins keep the click-to-add shortcut; everyone else uses the "+".
-      if (state.isAdmin && desktop) openComposer("new", null, d.dateStr);
     });
     host.appendChild(cell);
-  }
+  });
 }
 
-function buildChip(occ) {
+function buildChip(occ, compact) {
   const ev = occ.event;
-  const chip = el("div", "chip");
+  const chip = setCat(el("button", "chip"), ev.category_id);
+  chip.type = "button";
   chip.dataset.key = occKey(occ);
-  chip.style.borderLeftColor = catColor(ev.category_id);
-  if (!ev.all_day) chip.appendChild(el("span", "chip__time", shortTime(occ.start)));
-  chip.appendChild(el("span", "chip__title", occ.overrideTitle || ev.title));
+  if (compact) chip.classList.add("chip--compact");
+  if (state.focusedKey === occKey(occ)) chip.classList.add("chip--on");
+  const title = occ.overrideTitle || ev.title;
+  chip.appendChild(el("span", "chip__title", title));
+  if (!ev.all_day && !compact) chip.appendChild(el("span", "chip__time", timeLabel(occ)));
+  chip.title = `${title}, ${timeLabel(occ)}`;
   chip.addEventListener("click", (e) => {
     e.stopPropagation();
-    selectDate(occ.date);
+    state.selectedDate = occ.date;
     state.focusedKey = occKey(occ);
-    renderWeekRail();
+    renderAll();
   });
+  chip.addEventListener("dblclick", (e) => { e.stopPropagation(); openEvent(occ); });
   if (canEditEvent(ev) && isDesktop() && !ev.rrule) {
     chip.draggable = true;
     chip.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", occKey(occ)));
@@ -422,31 +477,42 @@ async function onChipDrop(e, cell) {
   const ev = state.events.find((x) => x.id === evId);
   if (!ev || ev.rrule || !canEditEvent(ev)) return;
   const s = new Date(ev.starts_at);
+  const before = { starts_at: ev.starts_at, ends_at: ev.ends_at };
   const p = zonedParts(s);
   const newStart = fieldsToInstant(newDate, `${pad(p.hour)}:${pad(p.minute)}`);
   const durMs = ev.ends_at ? new Date(ev.ends_at) - s : 0;
+  const move = async (times) => { await updateEventTiming(evId, times); await loadData(); };
   try {
-    await updateEventTiming(evId, {
+    await move({
       starts_at: newStart.toISOString(),
       ends_at: durMs ? new Date(newStart.getTime() + durMs).toISOString() : null,
     });
-    await loadData();
-  } catch (err) { alert(friendly(err)); }
+    toast(`Moved to ${fmtDate(newDate, { weekday: "short", month: "short", day: "numeric" })}`,
+      { action: "Undo", onAction: () => move(before).catch(oops) });
+  } catch (err) { oops(err); }
 }
 
 function selectDate(dateStr) {
   if (state.selectedDate === dateStr) return;
   state.selectedDate = dateStr;
   const [y, m] = dateStr.split("-").map(Number);
-  if (y !== state.visible.year || m !== state.visible.month) state.visible = { year: y, month: m };
+  const delta = (y - state.visible.year) * 12 + m - state.visible.month;
+  state.visible = { year: y, month: m };
   state.focusedKey = null;
   renderAll();
-  if (!isDesktop()) {
-    const sec = $("#daysection");
-    sec.classList.remove("fade");
-    void sec.offsetWidth;
-    sec.classList.add("fade");
-  }
+  if (delta) slideGrid(delta);
+  if (!isDesktop()) replay($("#daysection"), "fade");
+}
+// Restart a one-shot CSS animation class.
+function replay(node, cls) {
+  node.classList.remove(cls);
+  void node.offsetWidth;
+  node.classList.add(cls);
+}
+function slideGrid(delta) {
+  const g = $("#grid");
+  g.classList.remove("from-left", "from-right");
+  replay(g, delta > 0 ? "from-right" : "from-left");
 }
 
 function goMonth(delta) {
@@ -457,37 +523,43 @@ function goMonth(delta) {
   state.selectedDate = (y === t[0] && m === t[1]) ? state.todayStr : `${y}-${pad(m)}-01`;
   state.focusedKey = null;
   renderAll();
+  slideGrid(delta);
+}
+function goToday() {
+  if (state.selectedDate === state.todayStr) return;
+  selectDate(state.todayStr);
 }
 
 // ---------- mobile day section ----------
 function renderDaySection() {
   const host = $("#daysection");
   host.innerHTML = "";
+  if (isDesktop()) return;
   const sel = state.selectedDate;
-  const noon = fieldsToInstant(sel, "12:00");
-  const p = zonedParts(noon);
-  const labelBits = [
-    WD_LONG[WD_SHORT_INDEX(p.weekday)].toUpperCase(),
-    new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "long", day: "numeric" }).format(noon).toUpperCase(),
-  ];
-  if (sel === state.todayStr) labelBits.push("TODAY");
-
   const head = el("div", "dayhead");
-  head.appendChild(el("span", "dayhead__label", labelBits.join(" · ")));
-  const add = el("button", "dayhead__add", "Add");
-  add.type = "button";
-  add.onclick = () => startNewEvent(sel);
-  head.appendChild(add);
+  head.appendChild(el("h2", "dayhead__label", fmtDate(sel, { weekday: "long", month: "long", day: "numeric" })));
+  if (sel === state.todayStr) head.appendChild(el("span", "dayhead__tag", "Today"));
   host.appendChild(head);
 
+  if (!state.loaded) {
+    if (state.loadFailed) {
+      const box = el("div", "dayempty");
+      box.appendChild(el("p", null, "Couldn't load the calendar. Check your connection and try again."));
+      box.appendChild(btn("btn", "Try again", () => { state.loadFailed = false; renderAll(); loadData(); }));
+      host.appendChild(box);
+    } else {
+      const s = el("div", "skel");
+      s.style.height = "132px";
+      s.setAttribute("aria-label", "Loading");
+      host.appendChild(s);
+    }
+    return;
+  }
   const list = state.occByDate.get(sel) || [];
   if (!list.length) {
     const empty = el("div", "dayempty");
-    empty.appendChild(el("p", null, "Nothing on this day"));
-    const b = el("button", "btn", "Add an event");
-    b.type = "button";
-    b.onclick = () => startNewEvent(sel);
-    empty.appendChild(b);
+    empty.appendChild(el("p", null, sel < state.todayStr ? "Nothing was planned this day." : "Nothing planned yet."));
+    empty.appendChild(btn("btn btn--small", "Add an event", () => startNewEvent(sel), "plus"));
     host.appendChild(empty);
     return;
   }
@@ -495,32 +567,41 @@ function renderDaySection() {
   for (const occ of list) cards.appendChild(buildDayCard(occ));
   host.appendChild(cards);
 }
-const WD_SHORT_INDEX = (wd) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(wd);
 
 function buildDayCard(occ) {
   const ev = occ.event;
-  const card = el("div", "daycard");
-  const cat = el("div", "daycard__cat");
-  const dot = el("span", "dot"); dot.style.background = catColor(ev.category_id);
-  const cn = el("span", "daycard__catname", catName(ev.category_id).toUpperCase());
-  cn.style.color = catTextColor(ev.category_id);
-  cat.append(dot, cn, el("span", "daycard__time", timeLabel(occ)));
-  card.appendChild(cat);
-  card.appendChild(el("div", "daycard__title", occ.overrideTitle || ev.title));
+  const card = el("article", "card daycard");
+  const open = btn("daycard__open", "", () => openEvent(occ));
+  const top = el("span", "daycard__top");
+  top.append(catLabel(ev.category_id), el("span", "daycard__time", timeLabel(occ)));
+  open.append(top, el("span", "daycard__title", occ.overrideTitle || ev.title));
   const loc = occ.overrideLocation || ev.location;
-  if (loc) card.appendChild(el("div", "daycard__loc", loc));
+  if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), loc); open.appendChild(l); }
   const note = (ev.description || "").split("\n")[0].trim();
-  if (note) card.appendChild(el("div", "daycard__note", note));
-  const by = eventCreatorName(ev);
-  if (by) card.appendChild(el("div", "daycard__by",
-    "Added by " + (ev.created_by === state.myUserId ? "you" : by)));
+  if (note) open.appendChild(el("span", "daycard__note", note));
+  card.appendChild(open);
   if (ev.asks_rsvp && occ.date >= state.todayStr) {
     const rc = el("div", "rsvp");
     renderRsvpControls(rc, occ, "strip");
     card.appendChild(rc);
   }
-  card.addEventListener("click", (e) => { if (e.target.closest(".rsvp")) return; openEvent(occ); });
   return card;
+}
+
+// One event as a list row: date, title, time and place.
+function occRow(occ, cls = "agenda__row", onclick = () => openEvent(occ)) {
+  const ev = occ.event;
+  const row = setCat(btn(cls, "", onclick), ev.category_id);
+  const tile = el("span", "datetile");
+  tile.append(el("span", "datetile__mon", fmtDate(occ.date, { month: "short" })), el("span", "datetile__day", String(dayNum(occ.date))));
+  const mid = el("span", "agenda__mid");
+  const loc = occ.overrideLocation || ev.location;
+  mid.append(
+    el("span", "agenda__title", occ.overrideTitle || ev.title),
+    el("span", "agenda__sub", [fmtDate(occ.date, { weekday: "short" }), timeLabel(occ), loc].filter(Boolean).join(" · ")),
+  );
+  row.append(tile, mid);
+  return row;
 }
 
 // ---------- daily scripture reading ----------
@@ -528,21 +609,15 @@ function buildDayCard(occ) {
 // section only keeps a one-line pointer into it for the selected day.
 function renderDayReadLink() {
   const host = $("#scripture");
-  if (!host) return;
   host.innerHTML = "";
+  if (!state.loaded || isDesktop()) return;
   const sel = state.selectedDate;
-  const rows = state.readingsByDate.get(sel) || [];
-  const link = el("button", "dayread", "");
-  link.type = "button";
-  if (rows.length) {
-    const n = new Set(rows.map((r) => r.user_id)).size;
-    link.textContent = `${n} ${n === 1 ? "person" : "people"} read on this day →`;
-    link.onclick = () => { state.reading.date = sel; state.reading.sub = "today"; setTab("reading"); };
-  } else {
-    link.classList.add("dayread--faint");
-    link.textContent = "Log a reading for this day →";
-    link.onclick = () => openReadingDialog(sel, null);
-  }
+  if (sel > state.todayStr) return;
+  const n = new Set((state.readingsByDate.get(sel) || []).map((r) => r.user_id)).size;
+  const link = btn("dayread", "", () => { state.reading.date = sel; state.reading.sub = "today"; setTab("reading"); });
+  link.append(icon("book", 19),
+    el("span", "nudge__mid", n ? `${plural(n, "person", "people")} read ${sel === state.todayStr ? "today" : "this day"}` : sel === state.todayStr ? "Log today's reading" : "Log a reading for this day"),
+    icon("right", 18));
   host.appendChild(link);
 }
 
@@ -553,6 +628,7 @@ function refreshReadingViews() {
 
 function enterReading() {
   if (!state.reading.date) state.reading.date = state.todayStr;
+  if (!state.ready) { renderReading(); return; }
   if (!state.reading.planLoaded) {
     state.reading.planLoaded = true;
     fetchActivePlan().then((p) => { state.reading.plan = p; renderReading(); }).catch(() => {});
@@ -571,68 +647,56 @@ function renderReading() {
 }
 
 function renderReadingPlan(host) {
-  $("#reading-daycount").textContent = "";
+  $("#reading-daycount").textContent = "A plan for the group";
   const plan = state.reading.plan;
   if (!plan || !plan.days.length) {
-    host.appendChild(el("p", "rd-empty",
-      "No reading plan is set yet. An admin can add one (see supabase/11_reading_plan.sql)."));
+    host.appendChild(emptyState("book", "No plan right now", "When an admin sets one up, each day's reading will show here. You can still log anything you read under Today."));
     return;
   }
   const total = plan.days.length;
   const todayIdx = Math.max(1, Math.min(total, dayIndexForPlan(plan, state.todayStr) || 1));
 
-  const head = el("div", "planhead");
-  head.appendChild(el("h2", "planhead__name", plan.name));
-  const startLabel = new Intl.DateTimeFormat(undefined, {
-    timeZone: GROUP_TIMEZONE, month: "short", day: "numeric",
-  }).format(fieldsToInstant(plan.starts_on, "12:00"));
+  const head = el("div", "hero");
+  head.appendChild(el("h2", "hero__ref", plan.name));
   head.appendChild(el("p", "planhead__sub",
-    `Started ${startLabel}${plan.subtitle ? " · " + plan.subtitle : ""}`));
+    `Started ${fmtDate(plan.starts_on, { month: "short", day: "numeric" })}${plan.subtitle ? " · " + plan.subtitle : ""}`));
   const prog = el("div", "planprog");
   const track = el("div", "planprog__track");
   const fill = el("div", "planprog__fill");
   fill.style.width = `${Math.round((todayIdx / total) * 100)}%`;
   track.appendChild(fill);
-  prog.append(track, el("span", "planprog__label", `DAY ${todayIdx} OF ${total}`));
+  prog.append(track, el("span", "planprog__label", `Day ${todayIdx} of ${total}`));
   head.appendChild(prog);
   host.appendChild(head);
 
   const myDays = new Set();
   for (const r of state.readings) if (r.user_id === state.myUserId) myDays.add(r.reading_date);
 
+  host.appendChild(el("h3", "sect", "Day by day"));
   const from = state.reading.planExpanded ? 1 : Math.max(1, todayIdx - 2);
-  const to = state.reading.planExpanded ? total : Math.min(total, todayIdx + 2);
-  const days = el("div", "plandays");
+  const to = state.reading.planExpanded ? total : Math.min(total, todayIdx + 3);
+  const days = el("div", "group");
   for (let i = from; i <= to; i++) {
     const dstr = addDays(plan.starts_on, i - 1);
-    const isToday = i === todayIdx;
-    const rw = el("div", "planday" + (isToday ? " planday--today" : "") + (i < todayIdx ? " planday--past" : ""));
+    const isToday = dstr === state.todayStr;
+    const rw = btn("planday" + (isToday ? " planday--today" : "") + (dstr < state.todayStr ? " planday--past" : ""), "",
+      () => { state.reading.sub = "today"; state.reading.date = dstr; renderReading(); });
     rw.appendChild(el("span", "planday__num", String(i)));
-    const mid = el("div", "planday__mid");
-    mid.appendChild(el("span", "planday__ref", plan.days[i - 1].reference));
-    if (isToday) {
-      const readers = new Set((state.readingsByDate.get(state.todayStr) || []).map((x) => x.user_id));
-      mid.appendChild(el("span", "planday__meta", `TODAY · ${readers.size} OF ${state.members.size || "—"} HAVE READ`));
-    }
+    const mid = el("span", "planday__mid", plan.days[i - 1].reference);
+    const readers = new Set((state.readingsByDate.get(dstr) || []).map((x) => x.user_id));
+    mid.appendChild(el("small", null, isToday
+      ? `Today · ${readers.size} of ${state.members.size || "—"} have read`
+      : fmtDate(dstr, { weekday: "short", month: "short", day: "numeric" })));
     rw.appendChild(mid);
-    if (myDays.has(dstr)) rw.appendChild(el("span", "planday__check", "✓"));
-    rw.onclick = () => { state.reading.sub = "today"; state.reading.date = dstr; renderReading(); };
+    if (myDays.has(dstr)) { const c = icon("check", 20); c.classList.add("planday__check"); rw.appendChild(c); }
     days.appendChild(rw);
   }
-  host.appendChild(days);
   if (!state.reading.planExpanded && total > to - from + 1) {
-    const more = el("button", "rd-more", `See all ${total} days`);
-    more.type = "button";
-    more.onclick = () => { state.reading.planExpanded = true; renderReading(); };
-    host.appendChild(more);
+    days.appendChild(btn("rd-more", `See all ${total} days`, () => { state.reading.planExpanded = true; renderReading(); }));
   }
+  host.appendChild(days);
 
-  // who's reading, last 14 days
-  const whoHead = el("div", "rd-ghead");
-  whoHead.appendChild(el("p", "kicker", "WHO'S READING"));
-  whoHead.appendChild(el("span", "rd-ghead__date", "Last 14 days"));
-  host.appendChild(whoHead);
-
+  host.appendChild(sectRow("Who's reading", el("span", null, "Last 14 days")));
   const last14 = [];
   for (let k = 13; k >= 0; k--) last14.push(addDays(state.todayStr, -k));
   const byUser = new Map();
@@ -646,28 +710,39 @@ function renderReadingPlan(host) {
     if (b.uid === state.myUserId) return 1;
     return (a.name || "").localeCompare(b.name || "");
   });
-  const shown = state.reading.whoExpanded ? members : members.slice(0, 3);
-  const who = el("div", "rdwho");
+  const shown = state.reading.whoExpanded ? members : members.slice(0, 4);
+  const who = el("div", "group");
   for (const m of shown) {
     const set = byUser.get(m.uid) || new Set();
     const got = last14.filter((d) => set.has(d)).length;
-    const rw = el("div", "rdwho__row");
+    const streak = readingStreak(m.uid);
+    const rw = el("div", "rdwho");
+    const mid = el("div", "rdwho__mid");
     const top = el("div", "rdwho__top");
-    top.appendChild(el("span", "rdwho__name", m.uid === state.myUserId ? "You" : (m.name || "Someone")));
-    top.appendChild(el("span", "rdwho__stat", `${got} of 14 · ${readingStreak(m.uid)}-day streak`));
-    rw.appendChild(top);
+    top.append(el("span", null, m.uid === state.myUserId ? "You" : (m.name || "Someone")),
+      el("span", "rdwho__stat", streak > 1 ? `${streak}-day streak` : plural(got, "day")));
     const strip = el("div", "rdwho__strip");
+    strip.setAttribute("aria-label", `Read ${got} of the last 14 days`);
     for (const d of last14) strip.appendChild(el("span", "rdwho__m" + (set.has(d) ? " rdwho__m--on" : "")));
-    rw.appendChild(strip);
+    mid.append(top, strip);
+    rw.append(avatar(m.name, m.uid), mid);
     who.appendChild(rw);
   }
-  host.appendChild(who);
-  if (!state.reading.whoExpanded && members.length > 3) {
-    const more = el("button", "rd-more", `and ${members.length - 3} more · show all`);
-    more.type = "button";
-    more.onclick = () => { state.reading.whoExpanded = true; renderReading(); };
-    host.appendChild(more);
+  if (!state.reading.whoExpanded && members.length > shown.length) {
+    who.appendChild(btn("rd-more", `Show ${members.length - shown.length} more`, () => { state.reading.whoExpanded = true; renderReading(); }));
   }
+  host.appendChild(who);
+}
+function sectRow(title, right) {
+  const r = el("div", "sectrow");
+  r.appendChild(el("h3", "sect", title));
+  if (right) { right.classList.add("sectrow__r"); r.appendChild(right); }
+  return r;
+}
+function emptyState(iconName, title, text) {
+  const box = el("div", "empty");
+  box.append(icon(iconName, 30), el("h2", "empty__title", title), el("p", null, text));
+  return box;
 }
 
 function readDayLabel(dstr) {
@@ -737,205 +812,184 @@ async function toggleReadingReax(id, emoji) {
   } catch (e) { console.warn(e); await reloadReadingReax(); renderReading(); }
 }
 function buildReadingReaxRow(id) {
-  const rr = el("div", "msg__reax");
-  for (const r of readingReaxFor(id)) {
-    const pill = el("button", "reax", `${r.emoji} ${r.count}`);
-    pill.type = "button";
+  return reaxRow(readingReaxFor(id), (e) => toggleReadingReax(id, e));
+}
+// Reaction pills plus an add button. Shared by chat and reading.
+function reaxRow(list, onToggle, withAdd = true) {
+  const rr = el("div", "reaxrow");
+  for (const r of list) {
+    const pill = btn("reax", `${r.emoji} ${r.count}`, () => onToggle(r.emoji));
     pill.title = r.names;
+    pill.setAttribute("aria-label", `${r.emoji} from ${r.names}`);
     pill.setAttribute("aria-pressed", r.mine ? "true" : "false");
-    pill.onclick = () => toggleReadingReax(id, r.emoji);
     rr.appendChild(pill);
   }
-  const add = el("button", "reax reax--add", "＋");
-  add.type = "button";
-  add.title = "Add a reaction";
-  add.onclick = () => {
-    if (rr.querySelector(".reax-quick")) { rr.querySelector(".reax-quick").remove(); return; }
-    const q = el("span", "reax-quick");
-    for (const e of QUICK_REAX) {
-      const b = el("button", null, e);
-      b.type = "button";
-      b.onclick = () => { q.remove(); toggleReadingReax(id, e); };
-      q.appendChild(b);
-    }
-    rr.appendChild(q);
-  };
-  rr.appendChild(add);
+  if (withAdd) {
+    const add = btn("reax reax--add", "", () => actionSheet({ title: "React", top: (close) => reaxPicker(list, (e) => { close(); onToggle(e); }), items: [] }));
+    add.appendChild(icon("smile", 18));
+    add.setAttribute("aria-label", "Add a reaction");
+    rr.appendChild(add);
+  }
   return rr;
+}
+function reaxPicker(list, onPick) {
+  const q = el("div", "reaxpick");
+  for (const e of QUICK_REAX) {
+    const b = btn("", e, () => { haptic(); onPick(e); });
+    b.setAttribute("aria-pressed", list.some((r) => r.emoji === e && r.mine) ? "true" : "false");
+    q.appendChild(b);
+  }
+  return q;
 }
 
 function renderReadingToday(host) {
   const date = state.reading.date || state.todayStr;
   const isToday = date === state.todayStr;
+  const future = date > state.todayStr;
   const rows = state.readingsByDate.get(date) || [];
   const readers = new Set(rows.map((r) => r.user_id));
   const total = state.members.size || 0;
-  $("#reading-daycount").textContent =
-    `${readers.size} of ${total || "—"} ${isToday ? "today" : "that day"}`;
+  const mine = rows.filter((r) => r.user_id === state.myUserId);
+  $("#reading-daycount").textContent = state.loaded
+    ? `${readers.size} of ${total || "—"} read ${isToday ? "today" : "that day"}` : " ";
 
+  if (!state.loaded) {
+    for (const h of [150, 92, 120]) { const s = el("div", "skel"); s.style.height = h + "px"; s.style.marginBottom = "14px"; host.appendChild(s); }
+    return;
+  }
   if (!isToday) {
     const bar = el("div", "rd-back");
-    bar.appendChild(el("span", "rd-back__date", readDayLabel(date)));
-    const b = el("button", "linkbtn", "Back to today");
-    b.type = "button";
-    b.onclick = () => { state.reading.date = state.todayStr; renderReading(); };
-    bar.appendChild(b);
+    bar.append(el("span", "rd-back__date", readDayLabel(date)),
+      btn("linkbtn", "Back to today", () => { state.reading.date = state.todayStr; renderReading(); }));
     host.appendChild(bar);
   }
 
+  // The day's reading, and the one thing to do about it.
   const plan = state.reading.plan;
-  if (plan && plan.days.length) {
-    const idx = dayIndexForPlan(plan, date);
-    if (idx && idx <= plan.days.length) {
-      const ref = plan.days[idx - 1].reference;
-      const strip = el("div", "planstrip");
-      const l = el("div", "planstrip__l");
-      l.appendChild(el("p", "kicker", `THE GROUP'S PLAN · DAY ${idx} OF ${plan.days.length}`));
-      l.appendChild(el("p", "planstrip__name", plan.name));
-      strip.appendChild(l);
-      strip.appendChild(el("p", "planstrip__ref", ref));
-      strip.appendChild(el("p", "planstrip__hint", "Only a suggestion — log whatever you actually read."));
-      strip.onclick = () => openReadingDialog(date, null, ref);
-      host.appendChild(strip);
-    }
+  const idx = plan && plan.days.length ? dayIndexForPlan(plan, date) : null;
+  const ref = idx && idx <= plan.days.length ? plan.days[idx - 1].reference : null;
+  const hero = el("div", "hero" + (state.reading.justRead ? " just-read" : ""));
+  state.reading.justRead = false;
+  if (ref) {
+    hero.append(el("p", "hero__over", `Day ${idx} of ${plan.days.length}`), el("h2", "hero__ref", ref), el("p", "hero__name", plan.name));
+  } else {
+    hero.append(el("h2", "hero__ref", isToday ? "What did you read today?" : "What did you read?"),
+      el("p", "hero__name", "Anything counts. Add a passage and a thought if you have one."));
   }
+  if (mine.length) {
+    const done = el("p", "hero__done");
+    done.append(icon("check", 18), isToday ? "You've logged today" : "You logged this day");
+    hero.appendChild(done);
+  } else if (!future) {
+    hero.appendChild(btn("btn btn--primary btn--big btn--wide", "Log your reading", () => openReadingDialog(date, null, ref)));
+  }
+  host.appendChild(hero);
 
   // your week: seven marks + streak
   const wk = weekOf(state.todayStr);
   const myWeek = new Set();
   for (const r of state.readings) if (r.user_id === state.myUserId) myWeek.add(r.reading_date);
-  const wkHead = el("div", "rd-ghead");
-  wkHead.appendChild(el("p", "kicker", "YOUR WEEK"));
   const streak = readingStreak(state.myUserId);
-  if (streak > 0) wkHead.appendChild(el("span", "rdweek__streak", `${streak}-DAY STREAK`));
-  host.appendChild(wkHead);
-  const strip = el("div", "rdweek");
-  ["S", "M", "T", "W", "T", "F", "S"].forEach((ltr, i) => {
-    const d = wk.days[i];
-    const cell = el("div", "rdweek__cell");
-    cell.appendChild(el("span", "rdweek__ltr", ltr));
-    let mk = "rdweek__mark";
-    if (myWeek.has(d)) mk += " rdweek__mark--read";
-    else if (d === state.todayStr) mk += " rdweek__mark--today";
-    cell.appendChild(el("span", mk));
-    if (d <= state.todayStr) {
-      cell.classList.add("rdweek__cell--tap");
-      cell.onclick = () => { state.reading.date = d; renderReading(); };
-    }
+  host.appendChild(sectRow("Your week", streak > 1 ? el("span", "streak", `${streak}-day streak`) : null));
+  const strip = el("div", "card rdweek");
+  wk.days.forEach((d, i) => {
+    const read = myWeek.has(d);
+    const cell = btn("rdweek__cell", "", () => { state.reading.date = d; renderReading(); });
+    cell.disabled = d > state.todayStr;
+    cell.setAttribute("aria-label", `${fmtDate(d, { weekday: "long", month: "long", day: "numeric" })}${read ? ", read" : ""}`);
+    cell.appendChild(el("span", "rdweek__ltr", WD_SHORT[i]));
+    const mk = el("span", "rdweek__mark" + (read ? " rdweek__mark--read" : "") + (d === date ? " rdweek__mark--today" : ""));
+    if (read) mk.appendChild(icon("check", 17)); else mk.textContent = dayNum(d);
+    cell.appendChild(mk);
     strip.appendChild(cell);
   });
   host.appendChild(strip);
 
-  const mine = rows.filter((r) => r.user_id === state.myUserId);
-  const box = el("div", "rdentry");
-  if (!mine.length) {
-    box.appendChild(el("p", "rdentry__empty", isToday ? "Nothing logged yet today" : "You didn't log anything that day"));
-    const add = el("button", "btn btn--primary", "Log what you read");
-    add.type = "button";
-    add.onclick = () => openReadingDialog(date, null);
-    box.appendChild(add);
-  } else {
-    for (const r of mine) box.appendChild(buildMyReadingRow(r));
-    const more = el("button", "rdentry__add", "+ Add another");
-    more.type = "button";
-    more.onclick = () => openReadingDialog(date, null);
-    box.appendChild(more);
+  if (mine.length) {
+    host.appendChild(el("h3", "sect", "You read"));
+    for (const r of mine) host.appendChild(buildMyReadingRow(r));
+    host.appendChild(btn("btn btn--wide", "Log something else", () => openReadingDialog(date, null), "plus"));
   }
-  host.appendChild(box);
 
   const others = rows.filter((r) => r.user_id !== state.myUserId).slice().reverse();
   const withNote = others.filter((r) => r.note && r.note.trim());
   const noNote = others.filter((r) => !(r.note && r.note.trim()));
-
-  const gHead = el("div", "rd-ghead");
-  gHead.appendChild(el("p", "kicker", "THE GROUP"));
-  gHead.appendChild(el("span", "rd-ghead__date", new Intl.DateTimeFormat(undefined, {
-    timeZone: GROUP_TIMEZONE, weekday: "long", month: "long", day: "numeric",
-  }).format(fieldsToInstant(date, "12:00"))));
-  host.appendChild(gHead);
-
-  if (!withNote.length && !noNote.length) {
-    host.appendChild(el("p", "rd-empty", "No one else has logged yet."));
+  host.appendChild(el("h3", "sect", "The group"));
+  if (!others.length) {
+    host.appendChild(el("p", "card rd-empty", isToday ? "No one else has logged yet today." : "No one else logged this day."));
     return;
   }
-  if (withNote.length) {
-    const list = el("div", "rdgroup");
-    for (const r of withNote) list.appendChild(buildGroupReadingRow(r));
-    host.appendChild(list);
-  }
+  for (const r of withNote) host.appendChild(buildGroupReadingRow(r));
   if (noNote.length) {
-    const names = noNote.map((r) => r.display_name || state.members.get(r.user_id) || "Someone");
-    const also = el("p", "rd-also");
-    also.appendChild(document.createTextNode("Also read — "));
-    also.appendChild(el("span", "rd-also__names", listPhrase(names)));
+    const also = el("div", "card rd-also");
+    also.append(avatarStack(noNote.map((r) => ({ uid: r.user_id, name: r.display_name || state.members.get(r.user_id) || "Someone" }))),
+      el("span", null, `${listPhrase(noNote.map((r) => `${r.display_name || state.members.get(r.user_id) || "Someone"} (${r.reference})`))} read too`));
     host.appendChild(also);
   }
 }
+function avatarStack(people, max = 4) {
+  const s = el("span", "stack");
+  for (const p of people.slice(0, max)) s.appendChild(avatar(p.name, p.uid, "s"));
+  return s;
+}
 
 function buildMyReadingRow(r) {
-  const row = el("div", "rdmine");
-  const top = el("div", "rdmine__top");
-  top.appendChild(el("span", "rdmine__who", "You"));
-  if (!String(r.id).startsWith("temp-")) {
-    top.appendChild(el("span", "rdmine__time", formatTime(new Date(r.created_at))));
-  }
-  row.appendChild(top);
-  row.appendChild(el("p", "rdmine__ref", r.reference));
-  if (r.note) row.appendChild(el("p", "rdmine__note", r.note));
-  const acts = el("div", "rdmine__acts");
-  const edit = el("button", "linkbtn", "Edit");
-  edit.type = "button";
-  edit.onclick = () => openReadingDialog(r.reading_date, r);
-  acts.appendChild(edit);
-  const del = el("button", "linkbtn linkbtn--faint", "Remove");
-  del.type = "button";
-  del.onclick = () => removeReadingRow(r);
-  acts.appendChild(del);
-  row.appendChild(acts);
+  const row = el("div", "card rdcard");
+  const top = el("div", "rdcard__top");
+  const saved = !String(r.id).startsWith("temp-");
+  top.append(avatar(state.members.get(r.user_id), r.user_id, "s"), "You");
+  top.appendChild(el("span", "rdcard__time", saved ? formatTime(new Date(r.created_at)) : "Saving"));
+  if (saved) top.appendChild(iconBtn("edit", "Edit or remove", () => actionSheet({
+    title: r.reference,
+    items: [
+      { label: "Edit", icon: "edit", onPick: () => openReadingDialog(r.reading_date, r) },
+      { label: "Remove", icon: "trash", danger: true, onPick: () => removeReadingRow(r) },
+    ],
+  }), 19));
+  row.append(top, el("p", "rdcard__ref", r.reference));
+  if (r.note) row.appendChild(el("p", "rdcard__note", r.note));
+  if (saved && readingReaxFor(r.id).length) row.appendChild(reaxRow(readingReaxFor(r.id), (e) => toggleReadingReax(r.id, e), false));
   return row;
 }
 
 function buildGroupReadingRow(r) {
-  const row = el("div", "rdrow");
-  const top = el("div", "rdrow__top");
-  top.appendChild(el("span", "rdrow__who", r.display_name || state.members.get(r.user_id) || "Someone"));
-  top.appendChild(el("span", "rdrow__time", formatTime(new Date(r.created_at))));
-  row.appendChild(top);
-  row.appendChild(el("p", "rdrow__ref", r.reference));
+  const row = el("div", "card rdcard");
+  const name = r.display_name || state.members.get(r.user_id) || "Someone";
+  const top = el("div", "rdcard__top");
+  top.append(avatar(name, r.user_id, "s"), name, el("span", "rdcard__time", formatTime(new Date(r.created_at))));
+  row.append(top, el("p", "rdcard__ref", r.reference));
   if (r.note) {
-    row.appendChild(el("p", "rdrow__note", r.note));
+    row.appendChild(el("p", "rdcard__note", r.note));
     if (!String(r.id).startsWith("temp-")) row.appendChild(buildReadingReaxRow(r.id));
   }
   return row;
 }
 
 async function removeReadingRow(r) {
-  if (!confirm("Remove this reading?")) return;
+  if (!(await confirmSheet({ title: "Remove this reading?", body: `${r.reference} will be taken off your log.`, confirm: "Remove", danger: true }))) return;
   const snap = { ...r };
   applyReadingLocal(r, true);
   refreshReadingViews();
-  try { await deleteReading(r.id); }
-  catch (e) { applyReadingLocal(snap); refreshReadingViews(); alert(friendly(e)); }
+  try { await deleteReading(r.id); toast("Reading removed"); }
+  catch (e) { applyReadingLocal(snap); refreshReadingViews(); oops(e); }
 }
 
 // existing: a reading row to edit, or null to add. prefillRef seeds the passage.
 let readingCtx = null;
 function openReadingDialog(dateStr, existing, prefillRef) {
   readingCtx = { date: dateStr, id: existing ? existing.id : null };
-  const noon = fieldsToInstant(dateStr, "12:00");
-  $("#reading-day").textContent = new Intl.DateTimeFormat(undefined, {
-    timeZone: GROUP_TIMEZONE, weekday: "long", month: "long", day: "numeric",
-  }).format(noon);
+  $("#reading-day").textContent = fmtDate(dateStr, { weekday: "long", month: "long", day: "numeric" });
   $("#reading-ref").value = existing ? existing.reference : (prefillRef || "");
   $("#reading-note").value = existing && existing.note ? existing.note : "";
   $("#reading-title").textContent = existing ? "Edit reading" : "What did you read?";
   $("#reading-msg").textContent = "";
-  renderReadingChips(existing ? null : dateStr);
-  $("#dialog-reading").showModal();
-  setTimeout(() => $("#reading-ref").focus(), 30);
+  renderReadingChips(existing ? null : dateStr, prefillRef);
+  openSheet($("#dialog-reading"));
+  // With the passage filled in, leave the keyboard down: Save is one tap away.
+  if (!$("#reading-ref").value) $("#reading-ref").focus();
 }
 
-function renderReadingChips(dateStr) {
+function renderReadingChips(dateStr, prefilled) {
   const host = $("#reading-chips");
   host.innerHTML = "";
   if (!dateStr) { host.hidden = true; return; }
@@ -945,21 +999,19 @@ function renderReadingChips(dateStr) {
     const idx = dayIndexForPlan(plan, dateStr);
     if (idx && idx <= plan.days.length) {
       const ref = plan.days[idx - 1].reference;
-      chips.push({ label: `Today's plan · ${ref}`, ref, dashed: true });
+      chips.push({ label: `The plan: ${ref}`, ref, plan: true });
     }
   }
   const last = myLastReading();
-  if (last && last.reference) chips.push({ label: `Where I left off · ${last.reference}`, ref: last.reference });
+  if (last && last.reference) chips.push({ label: `Last time: ${last.reference}`, ref: last.reference });
   chips.push({ label: "A psalm", ref: "Psalm " });
   for (const c of chips) {
-    const b = el("button", "readchip" + (c.dashed ? " readchip--dashed" : ""), c.label);
-    b.type = "button";
-    b.onclick = () => {
+    if (c.ref === prefilled) continue;
+    host.appendChild(btn("readchip" + (c.plan ? " readchip--plan" : ""), c.label, () => {
       const i = $("#reading-ref");
       i.value = c.ref; i.focus();
-      if (c.ref.endsWith(" ")) i.setSelectionRange(c.ref.length, c.ref.length);
-    };
-    host.appendChild(b);
+      i.setSelectionRange(c.ref.length, c.ref.length);
+    }));
   }
   host.hidden = false;
 }
@@ -968,52 +1020,65 @@ async function saveReadingFromDialog() {
   if (!readingCtx) return;
   const reference = $("#reading-ref").value.trim();
   const note = $("#reading-note").value.trim();
-  if (!reference) { $("#reading-msg").textContent = "Add a passage, e.g. “John 1”."; return; }
-  if (!(await ensureMember())) { $("#reading-msg").textContent = "Set a display name first."; return; }
+  if (!reference) { $("#reading-msg").textContent = "Add a passage, like “John 1”."; $("#reading-ref").focus(); return; }
+  if (!(await ensureMember())) { $("#reading-msg").textContent = "Add your name first so the group knows who read it."; return; }
 
   const { date, id } = readingCtx;
-  $("#dialog-reading").close();
+  closeSheet($("#dialog-reading"));
   try {
     if (id) {
       applyReadingLocal({ id, reference, note: note || null });
       refreshReadingViews();
       await updateReading(id, { reference, note: note || null });
+      toast("Reading updated", { kind: "ok" });
     } else {
       const optimistic = {
         id: `temp-${Date.now()}`, user_id: state.myUserId, reading_date: date,
         reference, note: note || null, display_name: state.members.get(state.myUserId) || "You",
       };
       applyReadingLocal(optimistic);
+      state.reading.justRead = true;
       refreshReadingViews();
+      haptic(12);
       const saved = await addReading(state.myUserId, date, reference, note);
       applyReadingLocal({ id: optimistic.id }, true);
       applyReadingLocal({ ...saved, display_name: state.members.get(state.myUserId) || null });
       refreshReadingViews();
+      const streak = readingStreak(state.myUserId);
+      toast(streak > 1 ? `Logged. That's ${streak} days in a row.` : "Reading logged", { kind: "ok" });
     }
+    saveCache();
   } catch (e) {
     await loadRsvpData();
     refreshReadingViews();
-    alert(friendly(e));
+    oops(e);
   }
 }
 
 function renderNextUp() {
   const host = $("#nextup");
-  host.textContent = "";
-  host.onclick = null;
-  const all = [];
-  for (const [date, list] of state.occByDate) if (date > state.todayStr) for (const o of list) all.push(o);
-  all.sort((a, b) => a.start - b.start);
-  const nx = all[0];
-  if (!nx) return;
-  const wd = new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, weekday: "short" }).format(nx.start);
-  const loc = nx.overrideLocation || nx.event.location;
-  host.textContent = `Next up — ${wd} ${dayNum(nx.date)}, ${nx.overrideTitle || nx.event.title}` + (loc ? ` at ${loc}` : "");
-  host.onclick = () => selectDate(nx.date);
+  host.innerHTML = "";
+  if (!state.loaded || isDesktop()) return;
+  // Looks past the visible month, so a quiet stretch still shows what's next.
+  const all = upcomingOccurrences(0, 400).filter((o) => o.date > state.todayStr);
+  if (!all.length) return;
+  host.appendChild(el("h2", "sect", "Coming up"));
+  const box = el("div", "card agenda");
+  for (const o of all.slice(0, state.agendaCount)) {
+    const row = occRow(o);
+    if (state.rsvpMine.get(occKey(o)) === "yes") { const c = icon("check", 20); c.classList.add("agenda__in"); c.title = "You're in"; row.appendChild(c); }
+    else row.appendChild(el("span", "agenda__dot"));
+    box.appendChild(row);
+  }
+  host.appendChild(box);
+  if (all.length > state.agendaCount) {
+    host.appendChild(btn("rd-more", "Show more", () => { state.agendaCount += 10; renderNextUp(); }));
+  }
 }
 
 // ---------- desktop left rail ----------
 function renderLeftRail() {
+  if (!isDesktop()) return;
   const rail = $("#cat-rail");
   rail.innerHTML = "";
 
@@ -1024,77 +1089,55 @@ function renderLeftRail() {
   const cEnd = fieldsToInstant(addDays(gridDays[41].dateStr, 1), "00:00");
   const counts = new Map();
   for (const o of expandAll(state.events, cStart, cEnd)) {
+    if (Number(o.date.slice(5, 7)) !== month) continue;
     const id = o.event.category_id || "__none__";
     counts.set(id, (counts.get(id) || 0) + 1);
   }
-
-  const rows = [...state.categories.map((c) => ({ id: c.id, name: c.name, color: c.color })),
-    { id: "__none__", name: "Uncategorized", color: "#7d5411" }];
+  const rows = state.categories.map((c) => ({ id: c.id, name: c.name }));
+  if (counts.get("__none__") || state.shown.has("__none__")) rows.push({ id: "__none__", name: "Uncategorized" });
 
   const filtering = state.shown.size > 0;
   rail.classList.toggle("cat-rail--filtered", filtering);
-
   for (const r of rows) {
-    const on = state.shown.has(r.id);
-    const row = el("button", "cat-row");
-    row.type = "button";
-    row.setAttribute("aria-pressed", on ? "true" : "false");
-    row.innerHTML = `<span class="dot" style="background:${r.color}"></span><span>${escapeHtml(r.name)}</span><span class="cnt">${counts.get(r.id) || 0}</span>`;
-    row.onclick = () => {
+    const row = setCat(btn("cat-row", r.name, () => {
       if (state.shown.has(r.id)) state.shown.delete(r.id); else state.shown.add(r.id);
       localStorage.setItem(SHOWN_KEY, JSON.stringify([...state.shown]));
       renderAll();
-    };
+    }), r.id);
+    row.setAttribute("aria-pressed", state.shown.has(r.id) ? "true" : "false");
+    row.appendChild(el("span", "cnt", String(counts.get(r.id) || 0)));
     rail.appendChild(row);
   }
-
   if (filtering) {
-    const clear = el("button", "cat-clear", "Show all");
-    clear.type = "button";
-    clear.onclick = () => { state.shown.clear(); localStorage.setItem(SHOWN_KEY, "[]"); renderAll(); };
-    rail.appendChild(clear);
+    rail.appendChild(btn("linkbtn cat-clear", "Show all", () => { state.shown.clear(); localStorage.setItem(SHOWN_KEY, "[]"); renderAll(); }));
   }
 
-  const needEls = [];
-  let unanswered = 0;
-  for (const [date, list] of state.occByDate) {
-    if (date < state.todayStr) continue;
-    for (const o of list) if (o.event.asks_rsvp && !state.rsvpMine.get(occKey(o))) { unanswered++; needEls.push(o); }
-  }
   const needs = $("#needs-you");
-  if (unanswered) {
-    needs.innerHTML = `${unanswered} event${unanswered === 1 ? "" : "s"} have no RSVP from you. `;
-    const a = el("button", null, "Answer them all →");
-    a.type = "button";
-    a.onclick = () => { needEls.sort((x, y) => x.start - y.start); selectDate(needEls[0].date); };
-    needs.appendChild(a);
-  } else {
-    needs.textContent = "You're all caught up.";
-  }
-  $("#group-count").textContent = `Group (${state.members.size})`;
+  needs.innerHTML = "";
+  const open = upcomingOccurrences(0, 30).filter((o) => o.event.asks_rsvp && !state.rsvpMine.get(occKey(o)));
+  if (!state.loaded) needs.textContent = "";
+  else if (open.length) {
+    needs.appendChild(el("p", null, `${plural(open.length, "event")} in the next month ${open.length === 1 ? "is" : "are"} waiting for your answer.`));
+    needs.appendChild(btn("btn btn--small", "Answer the next one", () => {
+      state.visible = { year: Number(open[0].date.slice(0, 4)), month: Number(open[0].date.slice(5, 7)) };
+      state.selectedDate = open[0].date;
+      state.focusedKey = occKey(open[0]);
+      renderAll();
+    }));
+  } else needs.textContent = "You're all caught up.";
 
-  const signupHost = $("#rail-signup");
+  const host = $("#rail-signup");
   const info = nextOpenSignup();
-  if (!info) { signupHost.hidden = true; signupHost.innerHTML = ""; }
-  else {
-    signupHost.hidden = false;
-    signupHost.innerHTML = "";
-    signupHost.appendChild(el("p", "kicker", info.ev.signup_label.toUpperCase()));
-    const label = new Intl.DateTimeFormat(undefined, {
-      timeZone: GROUP_TIMEZONE, month: "short", day: "numeric",
-    }).format(fieldsToInstant(info.date, "12:00"));
-    const line = el("p", "rail__needs");
-    line.textContent = `Needs someone — ${label}. `;
-    const btn = el("button", null, "Sign up →");
-    btn.type = "button";
-    btn.onclick = () => {
-      selectDate(info.date);
-      const occ = (state.occByDate.get(info.date) || []).find((o) => o.event.id === info.ev.id);
-      if (occ) openEvent(occ);
-    };
-    line.appendChild(btn);
-    signupHost.appendChild(line);
+  host.hidden = !info;
+  host.innerHTML = "";
+  if (info) {
+    host.appendChild(el("p", null, `${info.ev.signup_label} still needs someone on ${fmtDate(info.date, { month: "short", day: "numeric" })}.`));
+    host.appendChild(btn("btn btn--small", "Sign up", () => openSignup(info)));
   }
+}
+function openSignup(info) {
+  const occ = occForAttach(info.ev.id, info.date);
+  if (occ) openEvent(occ);
 }
 
 // ---------- desktop right rail (selected week) ----------
@@ -1107,106 +1150,86 @@ function renderWeekRail() {
   for (const d of wk.days) for (const o of (state.occByDate.get(d) || [])) weekOcc.push(o);
   weekOcc.sort((a, b) => a.start - b.start);
 
-  const head = el("div", "weekrail__head");
-  const startNoon = fieldsToInstant(wk.startStr, "12:00");
-  head.appendChild(el("span", "weekrail__title",
-    "Week of " + new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "short", day: "numeric" }).format(startNoon)));
-  const a = new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "short", day: "numeric" }).formatToParts(startNoon);
-  const b = new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "short", day: "numeric" }).formatToParts(fieldsToInstant(wk.endStr, "12:00"));
-  const mon = (parts) => (parts.find((x) => x.type === "month") || {}).value || "";
-  const dnum = (parts) => (parts.find((x) => x.type === "day") || {}).value || "";
-  head.appendChild(el("span", "weekrail__span", `${mon(a).toUpperCase()} ${dnum(a)} – ${mon(b).toUpperCase()} ${dnum(b)}`));
-  rail.appendChild(head);
-  rail.appendChild(el("div", "weekrail__rule"));
+  const md = { month: "short", day: "numeric" };
+  const thisWeek = wk.days.includes(state.todayStr);
+  rail.append(el("h2", "weekrail__title", thisWeek ? "This week" : `Week of ${fmtDate(wk.startStr, md)}`),
+    el("p", "weekrail__span", `${fmtDate(wk.startStr, md)} – ${fmtDate(wk.endStr, md)}`));
 
+  if (!state.loaded) { const s = el("div", "skel"); s.style.height = "190px"; rail.appendChild(s); return; }
   if (!weekOcc.length) {
-    rail.appendChild(el("p", "muted", "No events this week."));
-    return;
-  }
-  let focused = weekOcc.find((o) => occKey(o) === state.focusedKey) || weekOcc[0];
-
-  const fx = el("div", "weekrail__focus");
-  const cat = el("div", "ev2__cat");
-  const dot = el("span", "dot"); dot.style.background = catColor(focused.event.category_id);
-  const cn = el("span", "ev2__catname", catName(focused.event.category_id).toUpperCase());
-  cn.style.color = catTextColor(focused.event.category_id);
-  const wd = new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, weekday: "short" }).format(focused.start);
-  cat.append(dot, cn, el("span", "fx-when", `${wd} ${dayNum(focused.date)} · ${focused.event.all_day ? "All day" : shortTime(focused.start)}`));
-  fx.appendChild(cat);
-  fx.appendChild(el("div", "fx-title", focused.overrideTitle || focused.event.title));
-  const fnote = (focused.event.description || "").split("\n")[0].trim();
-  if (fnote) fx.appendChild(el("div", "fx-note", fnote));
-
-  if (focused.event.asks_rsvp) {
-    const rc = el("div", "rsvp");
-    renderRsvpControls(rc, focused, "strip");
-    fx.appendChild(rc);
-    const names = el("div", "ev2__names");
-    names.dataset.occ = occKey(focused);
-    fx.appendChild(names);
-  }
-
-  const actions = el("div", "weekrail__actions");
-  const openBtn = el("button", null, "Open");
-  openBtn.type = "button";
-  openBtn.onclick = () => openEvent(focused);
-  actions.appendChild(openBtn);
-  if (canEditEvent(focused.event)) {
-    const edit = el("button", null, "Edit");
-    edit.type = "button";
-    edit.onclick = () => openComposer("edit", focused.event, null);
-    actions.appendChild(edit);
-  }
-  {
-    const dup = el("button", null, "Duplicate");
-    dup.type = "button";
-    dup.onclick = () => startNewEvent(focused.date,
-      { ...focused.event, id: null, title: `${focused.event.title} (copy)` });
-    actions.appendChild(dup);
-  }
-  fx.appendChild(actions);
-  rail.appendChild(fx);
-  if (focused.event.asks_rsvp) updateNames(occKey(focused));
-
-  const rest = weekOcc.filter((o) => o !== focused);
-  if (rest.length) {
-    const box = el("div", "weekrail__rest");
-    box.appendChild(el("p", "kicker", "Rest of the week"));
-    for (const o of rest) {
-      const row = el("div", "wr-row");
-      row.appendChild(el("span", "wr-date", String(dayNum(o.date))));
-      const mid = el("span");
-      mid.innerHTML = `<span class="wr-title">${escapeHtml(o.overrideTitle || o.event.title)}</span>` +
-        `<div class="wr-sub">${o.event.all_day ? "All day" : escapeHtml(shortTime(o.start))}${o.event.location ? " · " + escapeHtml(o.event.location) : ""}</div>`;
-      row.appendChild(mid);
-      row.onclick = () => { state.focusedKey = occKey(o); renderWeekRail(); };
-      box.appendChild(row);
+    const box = el("div", "dayempty");
+    box.appendChild(el("p", null, "Nothing planned this week."));
+    box.appendChild(btn("btn btn--small", "Add an event", () => startNewEvent(state.selectedDate), "plus"));
+    rail.appendChild(box);
+  } else {
+    const focused = weekOcc.find((o) => occKey(o) === state.focusedKey) ||
+      weekOcc.find((o) => o.date === state.selectedDate) || weekOcc.find((o) => o.date >= state.todayStr) || weekOcc[0];
+    const ev = focused.event;
+    const fx = el("div", "card fx");
+    fx.append(catLabel(ev.category_id), el("h3", "fx__title", focused.overrideTitle || ev.title),
+      el("p", "fx__when", `${fmtDate(focused.date, { weekday: "long", ...md })} · ${timeLabel(focused)}`));
+    const loc = focused.overrideLocation || ev.location;
+    if (loc) fx.appendChild(el("p", "fx__loc", loc));
+    const note = (ev.description || "").split("\n")[0].trim();
+    if (note) fx.appendChild(el("p", "fx__note", note));
+    if (ev.asks_rsvp) {
+      const rc = el("div", "rsvp");
+      renderRsvpControls(rc, focused, "band");
+      const names = el("div", "who");
+      names.dataset.occ = occKey(focused);
+      fx.append(rc, names);
     }
+    const acts = el("div", "fx__acts");
+    acts.appendChild(btn("btn btn--small", "Details", () => openEvent(focused)));
+    if (canEditEvent(ev)) acts.appendChild(btn("btn btn--small", "Edit", () => openComposer("edit", ev, null)));
+    acts.appendChild(btn("btn btn--small", "Duplicate", () => duplicateEvent(focused)));
+    fx.appendChild(acts);
+    rail.appendChild(fx);
+    if (ev.asks_rsvp) updateNames(occKey(focused));
+
+    const rest = weekOcc.filter((o) => o !== focused);
+    if (rest.length) {
+      rail.appendChild(el("h3", "sect", "Also this week"));
+      const box = el("div", "card agenda");
+      for (const o of rest) box.appendChild(occRow(o, undefined, () => { state.focusedKey = occKey(o); state.selectedDate = o.date; renderAll(); }));
+      rail.appendChild(box);
+    }
+  }
+  const later = upcomingOccurrences(0, 400).filter((o) => o.date > wk.endStr).slice(0, 4);
+  if (later.length) {
+    rail.appendChild(el("h3", "sect", thisWeek ? "Coming up" : "After that"));
+    const box = el("div", "card agenda");
+    for (const o of later) box.appendChild(occRow(o, undefined, () => { selectDate(o.date); state.focusedKey = occKey(o); renderAll(); }));
     rail.appendChild(box);
   }
 }
+const duplicateEvent = (occ) =>
+  startNewEvent(occ.date, { ...occ.event, id: null, title: `${occ.event.title} (copy)` });
 
 // ---------- RSVP controls (shared strip + band) ----------
 function renderRsvpControls(container, occ, variant) {
   container.innerHTML = "";
   container.classList.add("rsvp");
   container.dataset.occ = occKey(occ);
+  container.dataset.variant = variant;
   const key = occKey(occ);
   const mine = state.rsvpMine.get(key) || null;
-  const c = state.rsvpCounts.get(key) || { yes: 0 };
+  const c = state.rsvpCounts.get(key) || { yes: 0, going: [] };
 
-  const yes = el("button", "rsvp-btn rsvp-btn--yes", mine === "yes" ? "I'm in ✓" : "I'm in");
-  yes.type = "button";
-  yes.setAttribute("aria-pressed", mine === "yes" ? "true" : "false");
-  yes.onclick = (e) => { e.stopPropagation(); handleRsvp(occ, "yes", container); };
-
-  const no = el("button", "rsvp-btn rsvp-btn--no", variant === "band" ? "Can't make it" : "Can't");
-  no.type = "button";
-  no.setAttribute("aria-pressed", mine === "no" ? "true" : "false");
-  no.onclick = (e) => { e.stopPropagation(); handleRsvp(occ, "no", container); };
-
-  container.append(yes, no);
-  if (variant !== "band") container.appendChild(el("span", "rsvp-count", `${c.yes || 0} going`));
+  const mk = (status, label) => {
+    const on = mine === status;
+    const b = btn(`rsvp-btn rsvp-btn--${status}`, label, (e) => { e.stopPropagation(); handleRsvp(occ, status, container); }, on && status === "yes" ? "check" : null);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    if (on && state.justAnswered === key) b.classList.add("just-set");
+    return b;
+  };
+  container.append(mk("yes", "I'm in"), mk("no", "Can't make it"));
+  if (variant === "strip" && c.yes) {
+    const n = el("span", "rsvp-count");
+    n.append(avatarStack(c.going, 3), String(c.yes));
+    n.setAttribute("aria-label", `${c.yes} going`);
+    container.appendChild(n);
+  }
 }
 
 function rsvpMsg(container, text) {
@@ -1220,25 +1243,44 @@ async function ensureMember() {
     try { const s = await ensureAnonSession(); state.myUserId = s.user.id; } catch { return false; }
     await loadRsvpData();
   }
-  if (!state.members.has(state.myUserId)) {
-    const name = await promptName();
-    if (!name) return false;
-    try { await setDisplayName(state.myUserId, name); state.members.set(state.myUserId, name); }
-    catch (e) { console.warn(e); return false; }
-  }
+  if (!state.members.has(state.myUserId)) return changeName();
   return true;
+}
+// Ask for (or change) the name the group sees. -> true once it's saved.
+async function changeName() {
+  const current = state.members.get(state.myUserId) || "";
+  const name = await askSheet({
+    title: current ? "Change your name" : "What's your name?",
+    body: "This is how the group sees you in RSVPs, readings and chat.",
+    label: "Name", value: current, placeholder: "First name and last initial", maxLength: 60,
+  });
+  if (!name) return false;
+  if (name === current) return true;
+  try {
+    await setDisplayName(state.myUserId, name);
+    state.members.set(state.myUserId, name);
+    for (const r of state.readings) if (r.user_id === state.myUserId) r.display_name = name;
+    recomputeRsvp();
+    saveCache();
+    renderAll();
+    return true;
+  } catch (e) { oops(e); return false; }
 }
 
 async function handleRsvp(occ, status, container) {
-  if (!(await ensureMember())) { if (container) rsvpMsg(container, "Couldn't save - try again."); return; }
+  if (!(await ensureMember())) { if (container) rsvpMsg(container, "Add your name so the group knows who's answering."); return; }
   const key = occKey(occ);
   const prev = state.rsvpMine.get(key) || null;
   const target = prev === status ? null : status;
   applyRsvpLocal(occ.event.id, occ.date, state.myUserId, target);
+  state.justAnswered = target ? key : null;
   refreshRsvpUI(key);
+  state.justAnswered = null;
+  if (target) haptic();
   try {
     if (target === null) await clearRsvp(state.myUserId, occ.event.id, occ.date);
     else await setRsvp(state.myUserId, occ.event.id, occ.date, target);
+    saveCache();
   } catch (e) {
     applyRsvpLocal(occ.event.id, occ.date, state.myUserId, prev);
     refreshRsvpUI(key);
@@ -1259,33 +1301,43 @@ async function setBringing(occ, text) {
 function refreshRsvpUI(key) {
   const [eventId, date] = splitKey(key);
   const occ = { event: state.events.find((e) => e.id === eventId) || { id: eventId }, date };
-  document.querySelectorAll(`.rsvp[data-occ="${key}"]`).forEach((n) => {
-    renderRsvpControls(n, occ, n.closest(".ev2__rsvp") ? "band" : "strip");
-  });
+  document.querySelectorAll(`.rsvp[data-occ="${key}"]`).forEach((n) => renderRsvpControls(n, occ, n.dataset.variant));
   updateNames(key);
-  document.querySelectorAll(`.ev2__bring[data-occ="${key}"]`).forEach((n) => renderBringing(n, occ));
+  document.querySelectorAll(`.bring[data-occ="${key}"]`).forEach((n) => renderBringing(n, occ));
+  renderNextUp();
+  renderLeftRail();
 }
 
 function updateNames(key) {
-  const node = document.querySelector(`.ev2__names[data-occ="${key}"]`);
-  if (!node) return;
-  const c = state.rsvpCounts.get(key) || { yes: 0, no: 0, yesNames: [] };
-  const havent = Math.max(0, state.members.size - c.yes - c.no);
-  if (!c.yes && !c.no) { node.innerHTML = `<span class="sub">No one's answered yet.</span>`; return; }
-  const line1 = c.yes ? `<b>${c.yes} going</b> — ${escapeHtml(c.yesNames.join(", "))}` : `<b>0 going</b>`;
-  node.innerHTML = `${line1}<span class="sub">${c.no} can't · ${havent} haven't said</span>`;
+  const c = state.rsvpCounts.get(key) || { yes: 0, no: 0, going: [] };
+  const waiting = Math.max(0, state.members.size - c.yes - c.no);
+  document.querySelectorAll(`.who[data-occ="${key}"]`).forEach((node) => {
+    node.innerHTML = "";
+    if (c.yes) {
+      const line = el("div", "who__going");
+      line.append(avatarStack(c.going, 5), el("span", "who__names",
+        listPhrase(c.going.map((g) => (g.uid === state.myUserId ? "You" : g.name)))));
+      node.appendChild(line);
+    }
+    node.appendChild(el("span", "sub", !c.yes && !c.no ? "No one has answered yet."
+      : `${c.yes} going · ${c.no} can't · ${waiting} not answered`));
+  });
 }
 
 function renderBringing(container, occ) {
   container.innerHTML = "";
-  container.classList.add("ev2__bring");
   container.dataset.occ = occKey(occ);
-  const c = state.rsvpCounts.get(occKey(occ)) || { noteBits: [] };
-  for (const b of c.noteBits || []) container.appendChild(el("span", "chip-pill", b));
-  const add = el("button", "chip-pill chip-pill--add", "+ Add what you're bringing");
-  add.type = "button";
-  add.onclick = () => { const t = prompt("What are you bringing?"); if (t && t.trim()) setBringing(occ, t.trim()); };
-  container.appendChild(add);
+  const c = state.rsvpCounts.get(occKey(occ)) || { notes: [] };
+  const mine = c.notes.find((n) => n.uid === state.myUserId);
+  for (const n of c.notes) {
+    const p = el("span", "chip-pill", n.text);
+    p.appendChild(el("small", null, n === mine ? "You" : n.name));
+    container.appendChild(p);
+  }
+  container.appendChild(btn("chip-pill chip-pill--add", mine ? "Change yours" : "I'll bring something", async () => {
+    const t = await askSheet({ title: "What are you bringing?", label: "I'm bringing", value: mine ? mine.text : "", placeholder: "Chips and salsa" });
+    if (t) setBringing(occ, t);
+  }, mine ? "edit" : "plus"));
 }
 
 // ---------- rotation sign-up sheet (snack, meal train, ...) ----------
@@ -1302,28 +1354,25 @@ function nextOccurrencesForEvent(ev, count) {
 }
 
 function buildSignupSheet(ev, occ) {
-  const wrap = el("div", "signup");
-  wrap.appendChild(el("p", "kicker signup__kicker", `${ev.signup_label.toUpperCase()} SHEET`));
+  const wrap = el("div", "ev__block");
+  wrap.appendChild(el("h3", null, `${ev.signup_label} sign-up`));
+  const box = el("div", "group");
+  // The date that was opened always shows, even when it's further out.
   const dates = ev.rrule ? nextOccurrencesForEvent(ev, 6) : [occ.date];
+  if (!dates.includes(occ.date) && occ.date >= state.todayStr) dates.unshift(occ.date);
   const rows = state.signupsByEvent.get(ev.id) || [];
-  for (const d of dates) {
-    wrap.appendChild(buildSignupWeekRow(ev, d, rows.filter((r) => r.occurrence_date === d)));
-  }
+  for (const d of dates) box.appendChild(buildSignupWeekRow(ev, d, rows.filter((r) => r.occurrence_date === d)));
+  wrap.appendChild(box);
   return wrap;
 }
 
 function buildSignupWeekRow(ev, dateStr, rowsForDate) {
   const row = el("div", "signup-wk");
-  const label = new Intl.DateTimeFormat(undefined, {
-    timeZone: GROUP_TIMEZONE, weekday: "short", month: "short", day: "numeric",
-  }).format(fieldsToInstant(dateStr, "12:00"));
-  row.appendChild(el("span", "signup-wk__date", label));
+  row.appendChild(el("p", "signup-wk__date", fmtDate(dateStr, { weekday: "short", month: "short", day: "numeric" })));
   const slots = el("div", "signup-wk__slots");
-  const cap = ev.signup_slots || 2;
-  for (let i = 0; i < cap; i++) {
-    const taken = rowsForDate[i];
-    slots.appendChild(taken ? buildSignupTaken(taken) : buildSignupOpen(ev, dateStr));
-  }
+  for (const r of rowsForDate) slots.appendChild(buildSignupTaken(r));
+  const open = Math.max(0, (ev.signup_slots || 2) - rowsForDate.length);
+  if (open) slots.appendChild(buildSignupOpen(ev, dateStr, open));
   row.appendChild(slots);
   return row;
 }
@@ -1331,57 +1380,55 @@ function buildSignupWeekRow(ev, dateStr, rowsForDate) {
 function buildSignupTaken(r) {
   const mine = r.user_id && r.user_id === state.myUserId;
   const name = r.display_name || state.members.get(r.user_id) || "Someone";
-  const pill = el("div", "signup-slot signup-slot--filled" + (mine ? " signup-slot--mine" : ""));
-  pill.appendChild(el("span", "signup-slot__name", mine ? "You" : name));
-  if (r.note) pill.appendChild(el("span", "signup-slot__note", r.note));
+  const slot = el("div", "slot");
+  const mid = el("span", "slot__mid", mine ? "You" : name);
+  if (r.note) mid.appendChild(el("small", null, r.note));
+  slot.append(avatar(name, r.user_id || name), mid);
   if (mine || state.isAdmin) {
-    const x = el("button", "signup-slot__x", "×");
-    x.type = "button";
-    x.title = "Remove";
-    x.onclick = () => {
-      if (!confirm(`Remove ${mine ? "your" : name + "’s"} sign-up?`)) return;
-      removeSignupRow(r);
-    };
-    pill.appendChild(x);
+    slot.appendChild(iconBtn("close", `Remove ${mine ? "your" : name + "’s"} sign-up`, async () => {
+      if (await confirmSheet({ title: `Remove ${mine ? "your" : name + "’s"} sign-up?`, body: "The spot opens up for someone else.", confirm: "Remove", danger: true })) removeSignupRow(r);
+    }, 18));
   }
-  return pill;
+  return slot;
 }
 
-function buildSignupOpen(ev, dateStr) {
-  const pill = el("div", "signup-slot signup-slot--open");
-  const claim = el("button", "signup-slot__claim", "Open — sign up");
-  claim.type = "button";
-  claim.onclick = () => claimSignupFlow(ev, dateStr);
-  pill.appendChild(claim);
+function buildSignupOpen(ev, dateStr, open) {
+  const slot = el("div", "slot");
+  slot.appendChild(btn("btn", `Sign up (${plural(open, "spot")} left)`, () => claimSignupFlow(ev, dateStr)));
   if (state.isAdmin) {
-    const assign = el("button", "signup-slot__assign", "Assign");
-    assign.type = "button";
-    assign.title = "Put a name on this slot for someone who hasn't opened the app yet";
-    assign.onclick = () => assignSignupFlow(ev, dateStr);
-    pill.appendChild(assign);
+    const assign = btn("btn btn--assign", "Assign", () => assignSignupFlow(ev, dateStr));
+    assign.title = "Put a name on this spot for someone who hasn't opened the app yet";
+    slot.appendChild(assign);
   }
-  return pill;
+  return slot;
 }
 
 async function claimSignupFlow(ev, dateStr) {
   if (!(await ensureMember())) return;
-  const note = (prompt(`Sign up for ${ev.signup_label} on ${dateStr}. Bringing anything specific? (optional)`) || "").trim();
+  const when = fmtDate(dateStr, { weekday: "short", month: "short", day: "numeric" });
+  const note = await askSheet({
+    title: `${ev.signup_label} on ${when}`, label: "Anything specific? (optional)",
+    placeholder: "Brownies", confirm: "Sign me up", optional: true,
+  });
+  if (note === null) return;
   try {
-    const saved = await claimSignup(ev.id, dateStr, state.myUserId, note);
-    addSignupLocal(saved);
+    addSignupLocal(await claimSignup(ev.id, dateStr, state.myUserId, note));
     refreshSignupViews(ev.id);
-  } catch (e) { alert(friendly(e)); }
+    haptic();
+    toast(`You're down for ${when}`, { kind: "ok" });
+  } catch (e) { oops(e); }
 }
 
 async function assignSignupFlow(ev, dateStr) {
-  const name = (prompt(`Assign someone to ${ev.signup_label} on ${dateStr}:`) || "").trim();
+  const name = await askSheet({
+    title: `Assign ${ev.signup_label}`, body: fmtDate(dateStr, { weekday: "long", month: "long", day: "numeric" }),
+    label: "Name", confirm: "Assign", maxLength: 60,
+  });
   if (!name) return;
-  const note = (prompt("Bringing anything specific? (optional)") || "").trim();
   try {
-    const saved = await assignSignup(ev.id, dateStr, name, note);
-    addSignupLocal(saved);
+    addSignupLocal(await assignSignup(ev.id, dateStr, name, ""));
     refreshSignupViews(ev.id);
-  } catch (e) { alert(friendly(e)); }
+  } catch (e) { oops(e); }
 }
 
 // Earliest upcoming occurrence, across all sign-up-enabled events, that still
@@ -1405,130 +1452,101 @@ function nextOpenSignup() {
 
 function renderNeedsSnackNudge() {
   const host = $("#needsnack");
-  if (!host) return;
   const info = nextOpenSignup();
-  if (!info) { host.hidden = true; return; }
-  const label = new Intl.DateTimeFormat(undefined, {
-    timeZone: GROUP_TIMEZONE, month: "short", day: "numeric",
-  }).format(fieldsToInstant(info.date, "12:00"));
-  host.hidden = false;
-  host.textContent = `Needs a ${info.ev.signup_label} — ${label} →`;
-  host.onclick = () => {
-    selectDate(info.date);
-    const occ = (state.occByDate.get(info.date) || []).find((o) => o.event.id === info.ev.id);
-    if (occ) openEvent(occ);
-  };
+  host.hidden = !info;
+  if (!info) return;
+  host.innerHTML = "";
+  const mid = el("span", "nudge__mid", `${info.ev.signup_label} needed`);
+  mid.appendChild(el("small", null, `${fmtDate(info.date, { weekday: "short", month: "short", day: "numeric" })} · ${plural(info.cap - info.filled, "spot")} open`));
+  host.append(icon("basket", 19), mid, icon("right", 18));
+  host.onclick = () => openSignup(info);
 }
 
 // ---------- event detail sheet (Screen 2) ----------
 function openEvent(occ) {
   const ev = occ.event;
+  const dlg = $("#dialog-event");
   const wrap = $("#event-scroll");
+  const keepScroll = dlg.open ? wrap.scrollTop : 0;
   wrap.innerHTML = "";
   const key = occKey(occ);
+  const mine = canEditEvent(ev);
 
-  const nav = el("div", "ev2__nav");
-  const back = el("button", "ev2__back", `‹ ${new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "long" }).format(occ.start)}`);
-  back.type = "button";
-  back.onclick = () => $("#dialog-event").close();
-  const share = el("button", "ev2__share", "Share");
-  share.type = "button";
-  share.onclick = () => shareEvent(occ);
-  nav.append(back, share);
-  wrap.appendChild(nav);
+  const top = el("div", "ev__top");
+  const acts = el("div", "ev__acts");
+  acts.appendChild(iconBtn("share", "Share", () => shareEvent(occ), 21));
+  if (mine) acts.appendChild(iconBtn("edit", "Edit", () => closeSheet(dlg).then(() => openComposer("edit", ev, null)), 21));
+  acts.appendChild(iconBtn("close", "Close", () => closeSheet(dlg)));
+  top.append(catLabel(ev.category_id), acts);
+  wrap.appendChild(top);
 
   if (ev.photo_url) {
-    const img = document.createElement("img");
-    img.className = "plate"; img.alt = "";
+    const img = el("img", "ev__photo");
+    img.alt = "";
     img.onerror = () => img.remove();
     img.src = ev.photo_url;
     wrap.appendChild(img);
   }
+  wrap.appendChild(el("h2", "ev__title", occ.overrideTitle || ev.title));
 
-  const cat = el("div", "ev2__cat");
-  const dot = el("span", "dot"); dot.style.background = catColor(ev.category_id);
-  const cn = el("span", "ev2__catname", catName(ev.category_id).toUpperCase());
-  cn.style.color = catTextColor(ev.category_id);
-  cat.append(dot, cn);
-  wrap.appendChild(cat);
-
-  wrap.appendChild(el("h2", "ev2__title", occ.overrideTitle || ev.title));
-
-  const when = el("div", "ev2__when");
-  when.appendChild(el("span", "ev2__date", longDate(occ.start)));
-  when.appendChild(el("span", "ev2__time", ev.all_day ? "All day" : timeLabel(occ)));
-  wrap.appendChild(when);
-
-  const by = eventCreatorName(ev);
-  if (by) wrap.appendChild(el("p", "ev2__by",
-    "Added by " + (ev.created_by === state.myUserId ? "you" : by)));
+  const facts = el("div", "card ev__facts");
+  const fact = (ic, main, sub, href) => {
+    const f = el(href ? "a" : "div", "fact");
+    const mid = el("span", "fact__mid", main);
+    if (sub) mid.appendChild(el("small", null, sub));
+    f.append(icon(ic, 21), mid);
+    if (href) { f.href = href; f.target = "_blank"; f.rel = "noopener"; f.appendChild(icon("right", 18)); }
+    facts.appendChild(f);
+  };
+  const rr = parseRRule(ev.rrule);
+  const unit = { DAILY: "day", WEEKLY: "week", MONTHLY: "month" }[rr.freq];
+  const repeats = unit ? (rr.interval > 1 ? `Every ${rr.interval} ${unit}s` : `Every ${unit}`) : "";
+  fact("clock", fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" }),
+    [timeLabel(occ) + (ev.all_day ? "" : ` ${tzAbbrev(occ.start)}`), repeats].filter(Boolean).join(" · "));
+  const loc = occ.overrideLocation || ev.location;
+  if (loc) fact("pin", loc, "Open in Maps", `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`);
+  if (ev.reminders && ev.reminders.length) fact("bell", `Reminder ${ev.reminders.map((r) => minutesToText(r.offset_minutes)).join(" and ")}`);
+  wrap.appendChild(facts);
 
   const note = (ev.description || "").trim();
-  if (note) { wrap.appendChild(el("div", "ev2__rule")); wrap.appendChild(el("p", "ev2__desc", note)); }
-  wrap.appendChild(el("div", "ev2__rule"));
-
-  const meta = el("div", "ev2__meta");
-  const where = el("div");
-  where.appendChild(el("div", "lbl", "Where"));
-  const loc = occ.overrideLocation || ev.location;
-  if (loc) {
-    where.appendChild(el("div", null, loc));
-    const a = document.createElement("a");
-    a.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`;
-    a.target = "_blank"; a.rel = "noopener"; a.textContent = "Open in Maps";
-    where.appendChild(a);
-  } else where.appendChild(el("div", "sub", "—"));
-  const rem = el("div");
-  rem.appendChild(el("div", "lbl", "Reminder"));
-  rem.appendChild(el("div", null, ev.reminders && ev.reminders.length
-    ? ev.reminders.map((r) => minutesToText(r.offset_minutes)).join(", ") : "None"));
-  meta.append(where, rem);
-  wrap.appendChild(meta);
+  if (note) wrap.appendChild(el("p", "ev__desc", note));
 
   if (ev.asks_rsvp) {
-    const band = el("div", "ev2__rsvp");
-    band.appendChild(el("p", "kicker", "CAN YOU MAKE IT?"));
+    const band = el("div", "card ev__rsvp");
+    band.appendChild(el("h3", null, "Can you make it?"));
     const rc = el("div", "rsvp");
-    rc.dataset.occ = key;
     renderRsvpControls(rc, occ, "band");
-    band.appendChild(rc);
-    const names = el("div", "ev2__names");
+    const names = el("div", "who");
     names.dataset.occ = key;
-    band.appendChild(names);
+    band.append(rc, names);
     wrap.appendChild(band);
-    updateNames(key);
 
     if (ev.collects_bring_list) {
-      wrap.appendChild(el("p", "kicker ev2__bringlbl", "BRINGING"));
-      const bring = el("div", "ev2__bring");
+      const block = el("div", "ev__block");
+      block.appendChild(el("h3", null, "Who's bringing what"));
+      const bring = el("div", "bring");
       renderBringing(bring, occ);
-      wrap.appendChild(bring);
+      block.appendChild(bring);
+      wrap.appendChild(block);
     }
   }
-
   if (ev.signup_label) wrap.appendChild(buildSignupSheet(ev, occ));
 
-  if (canEditEvent(ev)) {
-    const foot = el("div", "composer__foot");
-    const edit = el("button", "btn", "Edit");
-    edit.type = "button";
-    edit.onclick = () => { $("#dialog-event").close(); openComposer("edit", ev, null); };
-    foot.appendChild(edit);
-    if (occ.recurring) {
-      const skip = el("button", "btn", "Skip this date");
-      skip.type = "button";
-      skip.onclick = async () => {
-        if (!confirm(`Skip the ${occ.date} occurrence of "${ev.title}"?`)) return;
-        try { await cancelOccurrence(ev.id, occ.date); $("#dialog-event").close(); await loadData(); }
-        catch (e) { alert(friendly(e)); }
-      };
-      foot.appendChild(skip);
-    }
-    wrap.appendChild(foot);
+  if (mine && occ.recurring) {
+    wrap.appendChild(btn("btn btn--big btn--danger-quiet", "Skip this date", async () => {
+      const day = fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" });
+      if (!(await confirmSheet({ title: "Skip this date?", body: `“${ev.title}” comes off the calendar on ${day}. The other dates stay.`, confirm: "Skip it", danger: true }))) return;
+      try { await cancelOccurrence(ev.id, occ.date); closeSheet(dlg); await loadData(); toast(`${day} skipped`); }
+      catch (e) { oops(e); }
+    }));
   }
+  const by = eventCreatorName(ev);
+  if (by) wrap.appendChild(el("p", "ev__by", "Added by " + (ev.created_by === state.myUserId ? "you" : by)));
 
   state.openOcc = occ;
-  if (!$("#dialog-event").open) $("#dialog-event").showModal();
+  openSheet(dlg);
+  updateNames(key);
+  wrap.scrollTop = keepScroll;
 }
 
 function shareEvent(occ) {
@@ -1554,12 +1572,6 @@ function shareEvent(occ) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-// ---------- display-name prompt ----------
-let nameResolver = null;
-function promptName() {
-  return new Promise((resolve) => { nameResolver = resolve; $("#name-input").value = ""; $("#dialog-name").showModal(); });
-}
-
 // ---------- group chat ----------
 function chatDayLabel(dstr, d) {
   if (dstr === state.todayStr) return "Today";
@@ -1570,27 +1582,42 @@ function chatDayLabel(dstr, d) {
 function mergeMsg(row) {
   let i = state.chat.msgs.findIndex((m) => m.id === row.id);
   if (i < 0) i = state.chat.msgs.findIndex((m) => m._pending && m.user_id === row.user_id && m.body === row.body);
-  if (i >= 0) state.chat.msgs[i] = { ...state.chat.msgs[i], ...row, _pending: false };
-  else state.chat.msgs.push(row);
+  if (i >= 0) {
+    state.chat.msgs[i] = { ...state.chat.msgs[i], ...row, _pending: false };
+    if (state.chat.seen) state.chat.seen.add(row.id);   // the saved copy of a sent message shouldn't animate again
+  } else state.chat.msgs.push(row);
   state.chat.msgs.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 }
 
-function renderChatLog() {
+// toBottom: jump to the newest message even if the reader had scrolled up.
+function renderChatLog(toBottom) {
   const log = $("#chat-log");
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const atBottom = toBottom || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const prevTop = log.scrollTop;
   log.innerHTML = "";
-  if (!state.chat.msgs.length) {
-    log.appendChild(el("p", "chat-empty", "No messages yet. Say hi."));
+  if (!state.chat.loaded && !state.chat.msgs.length) {
+    for (const w of [62, 44, 70, 38]) { const s = el("div", "skel"); s.style.cssText = `height:44px;width:${w}%;margin:0 0 12px;flex:none`; log.appendChild(s); }
     return;
   }
+  if (!state.chat.msgs.length) {
+    log.appendChild(emptyState("chat", "Say hello", "Messages here go to everyone in the group."));
+    return;
+  }
+  const firstPaint = !state.chat.seen;
+  const seen = state.chat.seen || (state.chat.seen = new Set());
+  const msgs = state.chat.msgs;
+  const joined = (a, b) => a && b && a.user_id === b.user_id && ymd(new Date(a.created_at)) === ymd(new Date(b.created_at)) &&
+    Math.abs(new Date(b.created_at) - new Date(a.created_at)) < 5 * 60000;
   let lastDay = "";
-  for (const m of state.chat.msgs) {
+  msgs.forEach((m, i) => {
     const dt = new Date(m.created_at);
     const day = ymd(dt);
     if (day !== lastDay) { log.appendChild(el("div", "chatlog__day", chatDayLabel(day, dt))); lastDay = day; }
-    log.appendChild(renderMsg(m));
-  }
+    const node = renderMsg(m, !joined(msgs[i - 1], m), !joined(m, msgs[i + 1]));
+    if (!firstPaint && !seen.has(m.id)) node.classList.add("msg--new");
+    seen.add(m.id);
+    log.appendChild(node);
+  });
   log.scrollTop = atBottom ? log.scrollHeight : prevTop;
 }
 
@@ -1601,23 +1628,22 @@ const isMediaUrl = (t) => IMG_URL_RE.test(t) || GIF_HOST_RE.test(t);
 function renderBody(container, text) {
   const t = text.trim();
   if (isMediaUrl(t)) {
-    container.classList.add("msg__body--media");
-    const img = el("img", "msg__media");
-    img.alt = "shared image"; img.loading = "lazy";
-    img.onerror = () => { container.classList.remove("msg__body--media"); container.textContent = t; };
+    container.classList.add("bubble--media");
+    const img = el("img");
+    img.alt = "Shared image";
+    img.onerror = () => { container.classList.remove("bubble--media"); container.textContent = t; };
+    // Keep the newest message in view as the picture takes up its space.
+    img.onload = () => { const log = $("#chat-log"); if (log.scrollHeight - log.scrollTop - log.clientHeight < 320) log.scrollTop = log.scrollHeight; };
     img.src = t;
     container.appendChild(img);
     return;
   }
-  const parts = text.split(/(https?:\/\/\S+)/g);
-  parts.forEach((p, i) => {
+  text.split(/(https?:\/\/\S+)/g).forEach((p, i) => {
     if (i % 2 === 1) {
       const a = el("a", null, p);
       a.href = p; a.target = "_blank"; a.rel = "noopener";
       container.appendChild(a);
-    } else if (p) {
-      container.appendChild(document.createTextNode(p));
-    }
+    } else if (p) container.appendChild(document.createTextNode(p));
   });
 }
 
@@ -1658,79 +1684,55 @@ async function reloadReax() {
   try { state.chat.reax = await fetchReactions(ids); } catch { /* ignore */ }
 }
 
-function renderMsg(m) {
+// first/last: where this message sits in a run from the same person.
+function renderMsg(m, first, last) {
   const mine = m.user_id === state.myUserId;
-  const wrap = el("div", "msg" + (mine ? " msg--mine" : ""));
+  const name = m.display_name || state.members.get(m.user_id) || "Someone";
+  const settled = !m._pending && !m._failed;
+  const wrap = el("div", "msg" + (mine ? " msg--mine" : "") + (first ? " msg--first" : "") + (last ? " msg--last" : "") + (m._pending ? " msg--pending" : ""));
   wrap.dataset.id = m.id;
-  const name = mine ? "You" : (m.display_name || state.members.get(m.user_id) || "Someone");
+  if (!mine && last) wrap.appendChild(avatar(name, m.user_id));
+  const col = el("div", "msg__col");
+  wrap.appendChild(col);
+  if (first && !mine) col.appendChild(el("span", "msg__name", name));
 
-  const meta = el("div", "msg__meta");
-  meta.appendChild(el("b", null, name));
-  const time = el("span", "msg__time",
-    formatTime(new Date(m.created_at)) + (m.edited_at ? " · edited" : ""));
-  meta.appendChild(time);
-  wrap.appendChild(meta);
-
+  const bubble = el("div", "bubble");
   if (m.deleted_at) {
-    wrap.appendChild(el("div", "msg__body msg__body--gone", "message removed"));
-    return wrap;
-  }
-
-  const body = el("div", "msg__body" + (m._pending ? " msg__body--pending" : ""));
-  renderBody(body, m.body);
-  wrap.appendChild(body);
-
-  if (m.attached_event_id) {
-    const card = attachedEventCard(m.attached_event_id, m.attached_occurrence_date);
-    if (card) wrap.appendChild(card);
-  }
-
-  if (m._failed) {
-    const retry = el("button", "msg__retry", "Didn't send — tap to retry");
-    retry.type = "button";
-    retry.onclick = () => retrySend(m);
-    wrap.appendChild(retry);
-  }
-
-  if ((mine || state.isAdmin) && !m._pending && !m._failed) {
-    const del = el("button", "msg__del", "delete");
-    del.type = "button";
-    del.onclick = async () => {
-      if (!confirm("Delete this message?")) return;
-      try { await removeMessage(m.id); m.deleted_at = new Date().toISOString(); m.body = "[removed]"; renderChatLog(); }
-      catch (e) { alert(friendly(e)); }
-    };
-    meta.appendChild(del);
-  }
-
-  if (!m._pending && !m._failed) {
-    const rr = el("div", "msg__reax");
-    for (const r of reaxFor(m.id)) {
-      const pill = el("button", "reax", `${r.emoji} ${r.count}`);
-      pill.type = "button";
-      pill.title = r.names;
-      pill.setAttribute("aria-pressed", r.mine ? "true" : "false");
-      pill.onclick = () => toggleReax(m.id, r.emoji);
-      rr.appendChild(pill);
+    bubble.classList.add("bubble--gone");
+    bubble.textContent = "Message removed";
+    col.appendChild(bubble);
+  } else {
+    renderBody(bubble, m.body);
+    col.appendChild(bubble);
+    if (m.attached_event_id) col.appendChild(attachedEventCard(m.attached_event_id, m.attached_occurrence_date));
+    if (settled) {
+      bubble.tabIndex = 0;
+      bubble.setAttribute("aria-haspopup", "dialog");
+      bubble.onclick = (e) => { if (!e.target.closest("a") && !String(getSelection())) openMsgActions(m); };
+      bubble.onkeydown = (e) => { if (e.key === "Enter" && e.target === bubble) openMsgActions(m); };
+      const list = reaxFor(m.id);
+      if (list.length) col.appendChild(reaxRow(list, (e) => toggleReax(m.id, e), false));
     }
-    const add = el("button", "reax reax--add", "＋");
-    add.type = "button";
-    add.title = "Add a reaction";
-    add.onclick = () => {
-      if (rr.querySelector(".reax-quick")) { rr.querySelector(".reax-quick").remove(); return; }
-      const q = el("span", "reax-quick");
-      for (const e of QUICK_REAX) {
-        const b = el("button", null, e);
-        b.type = "button";
-        b.onclick = () => { q.remove(); toggleReax(m.id, e); };
-        q.appendChild(b);
-      }
-      rr.appendChild(q);
-    };
-    rr.appendChild(add);
-    wrap.appendChild(rr);
   }
+  if (m._failed) col.appendChild(btn("msg__retry", "Didn't send. Tap to try again", () => retrySend(m)));
+  else if (last) col.appendChild(el("span", "msg__time", m._pending ? "Sending" : formatTime(new Date(m.created_at)) + (m.edited_at ? " · edited" : "")));
   return wrap;
+}
+function openMsgActions(m) {
+  const mine = m.user_id === state.myUserId;
+  const items = [{ label: "Copy text", icon: "copy", onPick: async () => {
+    try { await navigator.clipboard.writeText(m.body); toast("Copied"); } catch { toast("Couldn't copy on this device", { kind: "error" }); }
+  } }];
+  if (mine || state.isAdmin) items.push({ label: "Delete message", icon: "trash", danger: true, onPick: async () => {
+    if (!(await confirmSheet({ title: "Delete this message?", body: "It's removed for everyone.", confirm: "Delete", danger: true }))) return;
+    try { await removeMessage(m.id); m.deleted_at = new Date().toISOString(); m.body = "[removed]"; renderChatLog(); }
+    catch (e) { oops(e); }
+  } });
+  actionSheet({
+    title: mine ? "Your message" : m.display_name || state.members.get(m.user_id) || "Message",
+    top: (close) => reaxPicker(reaxFor(m.id), (e) => { close(); toggleReax(m.id, e); }),
+    items,
+  });
 }
 
 const onChatTab = () => state.activeTab === "chat" && !$("#view-chat").hidden;
@@ -1749,6 +1751,8 @@ function updateUnread() {
   const badge = $("#chat-count");
   badge.hidden = n === 0;
   badge.textContent = n > 99 ? "99+" : String(n);
+  // The number on the installed app's icon, where the phone supports it.
+  try { if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch { /* ignore */ }
 }
 
 async function markReadNow() {
@@ -1766,7 +1770,17 @@ async function loadChat() {
     state.chat.loaded = true;
     if (me) { state.chat.muted = !!me.chat_muted; state.chat.lastReadAt = me.last_read_at; }
     await reloadReax();
-  } catch (e) { console.warn("chat load failed", e); }
+  } catch (e) {
+    console.warn("chat load failed", e);
+    if (!state.chat.loaded && onChatTab()) {
+      const log = $("#chat-log");
+      log.innerHTML = "";
+      const box = emptyState("chat", "Couldn't load the chat", "Check your connection and try again.");
+      box.appendChild(btn("btn", "Try again", () => enterChat()));
+      log.appendChild(box);
+      return;
+    }
+  }
   renderChatLog();
   updateUnread();
 }
@@ -1821,26 +1835,34 @@ async function probeUnread() {
 }
 
 function enterChat() {
-  if (!state.chat.loaded) loadChat();
-  else { renderChatLog(); markReadNow(); }
-  startChatRealtime();
+  $("#chat-incount").textContent = state.members.size ? plural(state.members.size, "person", "people") : " ";
   refreshMuteBtn();
-  $("#chat-incount").textContent = `${state.members.size} in`;
-  setTimeout(() => { renderChatLog(); markReadNow(); $("#chat-input").focus(); }, 60);
+  renderChatLog(true);
+  if (!state.ready) return;   // init() opens the tab again once it can load
+  startChatRealtime();
+  if (state.chat.loaded) markReadNow();
+  else loadChat().then(() => { refreshMuteBtn(); if (onChatTab() && state.chat.loaded) { renderChatLog(true); markReadNow(); } });
+  // On a phone this would throw the keyboard over the messages.
+  if (isDesktop()) setTimeout(() => $("#chat-input").focus(), 60);
 }
 
 function refreshMuteBtn() {
-  const btn = $("#chat-mute");
-  btn.textContent = state.chat.muted ? "Unmute" : "Mute";
-  btn.setAttribute("aria-pressed", state.chat.muted ? "true" : "false");
-  btn.onclick = async () => {
-    const next = !state.chat.muted;
-    state.chat.muted = next;
-    refreshMuteBtn();
-    if (state.myUserId && state.members.has(state.myUserId)) {
-      try { await setMuted(state.myUserId, next); } catch (e) { console.warn(e); }
-    }
-  };
+  const b = $("#chat-mute");
+  const label = state.chat.muted ? "Turn on chat notifications" : "Mute chat notifications";
+  b.innerHTML = "";
+  b.appendChild(icon(state.chat.muted ? "bellOff" : "bell"));
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  b.onclick = () => setChatMuted(!state.chat.muted);
+}
+async function setChatMuted(next) {
+  state.chat.muted = next;
+  refreshMuteBtn();
+  refreshMe();
+  toast(next ? "Chat is muted" : "Chat notifications are on");
+  if (state.myUserId && state.members.has(state.myUserId)) {
+    try { await setMuted(state.myUserId, next); } catch (e) { console.warn(e); }
+  }
 }
 
 // ---- send ----
@@ -1848,10 +1870,10 @@ async function sendChat() {
   const input = $("#chat-input");
   const body = input.value.trim();
   if (!body) return;
-  if (!(await ensureMember())) { alert("Set a display name first so the group knows who's talking."); return; }
+  if (!(await ensureMember())) { toast("Add your name so the group knows who's talking."); return; }
   const attach = state.chat.attach;
   input.value = "";
-  input.style.height = "auto";
+  input.style.height = "";
   clearAttach();
   const temp = {
     id: `temp-${Date.now()}`, body, created_at: new Date().toISOString(),
@@ -1861,7 +1883,7 @@ async function sendChat() {
     _pending: true, _attach: attach,
   };
   state.chat.msgs.push(temp);
-  renderChatLog();
+  renderChatLog(true);
   setSendReady();
   try {
     const saved = await sendMessage(state.myUserId, body, attach);
@@ -1892,7 +1914,7 @@ async function retrySend(m) {
 }
 
 function setSendReady() {
-  $("#chat-send").classList.toggle("is-ready", $("#chat-input").value.trim().length > 0);
+  $("#chat-send").disabled = !$("#chat-input").value.trim();
 }
 
 // ---- attached-event card ----
@@ -1909,29 +1931,16 @@ function occForAttach(eventId, occDate) {
 
 function attachedEventCard(eventId, occDate) {
   const occ = occForAttach(eventId, occDate);
-  const card = el("button", "evcard");
-  card.type = "button";
-  if (!occ) { card.appendChild(el("span", "evcard__mid", "Event no longer available")); card.disabled = true; return card; }
-  const ev = occ.event;
-  card.style.borderLeftColor = catColor(ev.category_id);
-  const g = el("span", "evcard__gutter");
-  const mon = new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "short" }).format(occ.start).toUpperCase();
-  const gm = el("span", "evcard__mon", mon); gm.style.color = catTextColor(ev.category_id);
-  g.append(gm, el("span", "evcard__day", String(dayNum(occ.date))));
-  const mid = el("span", "evcard__mid");
-  const cn = el("span", "evcard__cat", catName(ev.category_id).toUpperCase()); cn.style.color = catTextColor(ev.category_id);
-  mid.append(cn, el("span", "evcard__title", occ.overrideTitle || ev.title));
-  const sub = ev.all_day ? "All day" : shortTime(occ.start);
-  mid.appendChild(el("span", "evcard__sub", ev.location ? `${sub} · ${ev.location}` : sub));
-  card.append(g, mid, el("span", "evcard__chev", "›"));
-  card.onclick = (e) => { e.stopPropagation(); openEvent(occ); };
+  if (!occ) { const gone = el("div", "evcard"); gone.appendChild(el("span", "muted", "This event was removed")); return gone; }
+  const card = occRow(occ, "evcard", (e) => { e.stopPropagation(); openEvent(occ); });
+  card.appendChild(icon("right", 18));
   return card;
 }
 
 // ---- attach picker ----
-function upcomingOccurrences(limit) {
+function upcomingOccurrences(limit, days = 120) {
   const from = fieldsToInstant(state.todayStr, "00:00");
-  const to = new Date(from.getTime() + 120 * 86400000);
+  const to = new Date(from.getTime() + days * 86400000);
   const list = expandAll(state.events, from, to)
     .filter((o) => o.date >= state.todayStr)
     .sort((a, b) => a.start - b.start);
@@ -1939,56 +1948,29 @@ function upcomingOccurrences(limit) {
 }
 
 function openAttachPicker() {
-  state.chat.attachExpanded = false;
   renderAttachList();
-  $("#attach-sheet").hidden = false;
-  $("#chat-log").style.opacity = "0.4";
-}
-function closeAttachPicker() {
-  $("#attach-sheet").hidden = true;
-  $("#chat-log").style.opacity = "";
+  openSheet($("#attach-sheet"));
 }
 
 function renderAttachList() {
   const host = $("#attach-list");
   host.innerHTML = "";
-  const all = upcomingOccurrences(0);
-  const shown = state.chat.attachExpanded ? all.slice(0, 40) : all.slice(0, 6);
-  for (const occ of shown) {
-    const row = el("button", "attach-row");
-    row.type = "button";
+  const all = upcomingOccurrences(40, 400);
+  if (!all.length) { host.appendChild(emptyState("calendar", "Nothing coming up", "Add an event to the calendar and you can share it here.")); return; }
+  const box = el("div", "card agenda");
+  for (const occ of all) {
     const picked = state.chat.attach && state.chat.attach.eventId === occ.event.id && state.chat.attach.occurrenceDate === occ.date;
-    if (picked) row.classList.add("attach-row--pick");
-    const g = el("span", "attach-row__gutter");
-    g.append(
-      el("span", "attach-row__mon", new Intl.DateTimeFormat(undefined, { timeZone: GROUP_TIMEZONE, month: "short" }).format(occ.start).toUpperCase()),
-      el("span", "attach-row__day", String(dayNum(occ.date))),
-    );
-    const b = el("span", "attach-row__body");
-    b.style.borderLeftColor = catColor(occ.event.category_id);
-    const cat = el("span", "attach-row__cat",
-      `${catName(occ.event.category_id).toUpperCase()} · ${occ.event.all_day ? "ALL DAY" : shortTime(occ.start).toUpperCase()}`);
-    cat.style.color = catTextColor(occ.event.category_id);
-    b.append(cat, el("span", "attach-row__title", occ.overrideTitle || occ.event.title));
-    row.append(g, b);
-    if (picked) row.appendChild(el("span", "attach-row__check", "✓"));
-    row.onclick = () => pickAttach(occ);
-    host.appendChild(row);
+    const row = occRow(occ, undefined, () => pickAttach(occ));
+    if (picked) { const c = icon("check", 20); c.classList.add("agenda__in"); row.appendChild(c); } else row.appendChild(el("span", "agenda__dot"));
+    box.appendChild(row);
   }
-  if (!state.chat.attachExpanded && all.length > 6) {
-    const more = el("button", "linkbtn", "Show more upcoming");
-    more.type = "button";
-    more.style.margin = "8px 0 0";
-    more.onclick = () => { state.chat.attachExpanded = true; renderAttachList(); };
-    host.appendChild(more);
-  }
-  if (!all.length) host.appendChild(el("p", "muted", "No upcoming events to attach."));
+  host.appendChild(box);
 }
 
 function pickAttach(occ) {
   state.chat.attach = { eventId: occ.event.id, occurrenceDate: occ.date };
-  closeAttachPicker();
   renderDraftCard();
+  closeSheet($("#attach-sheet")).then(() => $("#chat-input").focus());
 }
 function clearAttach() {
   state.chat.attach = null;
@@ -1997,26 +1979,26 @@ function clearAttach() {
 function renderDraftCard() {
   const host = $("#draft-card");
   host.innerHTML = "";
-  if (!state.chat.attach) { host.hidden = true; return; }
-  const card = attachedEventCard(state.chat.attach.eventId, state.chat.attach.occurrenceDate);
-  card.classList.remove("evcard");
-  // reuse the inner nodes of the built card
-  while (card.firstChild) host.appendChild(card.firstChild);
-  const x = el("button", "draftcard__x", "×");
-  x.type = "button";
-  x.onclick = clearAttach;
-  host.appendChild(x);
-  host.hidden = false;
+  host.hidden = !state.chat.attach;
+  if (!state.chat.attach) return;
+  const occ = occForAttach(state.chat.attach.eventId, state.chat.attach.occurrenceDate);
+  if (!occ) { clearAttach(); return; }
+  const row = occRow(occ, "");
+  while (row.firstChild) host.appendChild(row.firstChild);
+  host.appendChild(iconBtn("close", "Don't attach this event", clearAttach, 18));
 }
 
 // ---------- tab routing (mobile) / chat panel (desktop) ----------
 function setTab(name) {
+  const again = state.activeTab === name;
   state.activeTab = name;
   try { localStorage.setItem(TAB_KEY, name); } catch { /* ignore */ }
 
-  $("#tab-calendar").setAttribute("aria-current", name === "calendar" ? "page" : "false");
-  $("#tab-chat").setAttribute("aria-current", name === "chat" ? "page" : "false");
-  $("#tab-reading").setAttribute("aria-current", name === "reading" ? "page" : "false");
+  for (const t of ["calendar", "chat", "reading"]) {
+    if (t === name) $(`#tab-${t}`).setAttribute("aria-current", "page"); else $(`#tab-${t}`).removeAttribute("aria-current");
+  }
+  $("#btn-chat").setAttribute("aria-pressed", name === "chat" ? "true" : "false");
+  $("#btn-reading").setAttribute("aria-pressed", name === "reading" ? "true" : "false");
 
   if (isDesktop()) {
     // Chat and Reading are slide-in panels over the calendar on desktop.
@@ -2025,21 +2007,36 @@ function setTab(name) {
       const v = $(view);
       if (name === tab) {
         v.hidden = false;
-        requestAnimationFrame(() => v.classList.add("is-open"));
+        void v.offsetWidth;
+        v.classList.add("is-open");
         enter();
       } else {
         v.classList.remove("is-open");
-        setTimeout(() => { if (state.activeTab !== tab) v.hidden = true; }, 240);
+        setTimeout(() => { if (isDesktop() && state.activeTab !== tab) v.hidden = true; }, 280);
       }
     }
     return;
   }
 
-  $("#view-calendar").hidden = name !== "calendar";
-  $("#view-chat").hidden = name !== "chat";
-  $("#view-reading").hidden = name !== "reading";
+  for (const t of ["calendar", "chat", "reading"]) {
+    const v = $(`#view-${t}`);
+    v.hidden = t !== name;
+    if (t === name && !again) replay(v, "is-entering");
+  }
   if (name === "chat") enterChat();
   if (name === "reading") enterReading();
+}
+// Tapping the tab you're already on takes you back to its starting point.
+function tapTab(name) {
+  haptic(5);
+  if (state.activeTab !== name) { setTab(name); return; }
+  if (name === "calendar") { goToday(); $("#cal-scroll").scrollTo({ top: 0, behavior: SMOOTH }); }
+  if (name === "chat") $("#chat-log").scrollTo({ top: $("#chat-log").scrollHeight, behavior: SMOOTH });
+  if (name === "reading") {
+    state.reading.sub = "today"; state.reading.date = state.todayStr;
+    renderReading();
+    $("#reading-scroll").scrollTo({ top: 0, behavior: SMOOTH });
+  }
 }
 
 const EMOJI_LIST = "😀 😁 😂 🤣 🙂 😊 😍 😘 😎 🤔 😴 😇 🙃 😅 😭 😢 😮 😡 😳 🥳 🥺 👍 👎 👏 🙌 🙏 💪 🤝 👀 🔥 ✨ ⭐ 💯 ✅ ❌ ❤️ 🧡 💛 💚 💙 💜 🖤 🎉 🎂 ☕ 🍕 🍺 🏈 📅 ⏰".split(" ");
@@ -2081,19 +2078,16 @@ function parseRRule(rrule) {
 
 function renderCategoryPills(selectedId) {
   const wrap = $("#f-category-pills");
+  const x = wrap.scrollLeft;
   wrap.innerHTML = "";
-  const entries = [{ id: "", name: "Uncategorized", color: "#7d5411" },
-    ...state.categories.map((c) => ({ id: c.id, name: c.name, color: c.color }))];
-  for (const e of entries) {
-    const b = el("button", "pill");
-    b.type = "button";
+  for (const e of [...state.categories, { id: "", name: "No category" }]) {
     const on = (selectedId || "") === e.id;
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    b.innerHTML = `<span class="dot" style="background:${e.color}"></span>${escapeHtml(e.name)}`;
-    if (on) { b.style.borderColor = e.color; b.style.color = darken(e.color, 0.62); b.style.background = hexToRgba(e.color, 0.12); }
-    b.onclick = () => { $("#f-category").value = e.id; renderCategoryPills(e.id); };
+    const b = setCat(btn("pill", e.name, () => { $("#f-category").value = e.id; renderCategoryPills(e.id); }), e.id);
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", on ? "true" : "false");
     wrap.appendChild(b);
   }
+  wrap.scrollLeft = x;
 }
 
 function remindValue(reminders) {
@@ -2147,28 +2141,39 @@ function openComposer(mode, ev, prefillDate) {
   $("#f-signup-label").value = ev && ev.signup_label ? ev.signup_label : "";
   $("#f-signup-slots").value = ev && ev.signup_slots ? ev.signup_slots : 2;
   syncComposerDisabled();
+  state.composer.initial = composerValues();
 
-  $("#composer").hidden = false;
-  requestAnimationFrame(() => $("#composer").classList.add("composer--in"));
-  setTimeout(() => $("#f-title").focus(), 60);
+  const dlg = $("#composer");
+  dlg._onRequestClose = () => closeComposer(false);
+  openSheet(dlg);
+  dlg.querySelector(".sheet__body").scrollTop = 0;
+  if (mode === "new") $("#f-title").focus();
 }
 
+// Everything typed so far, to tell whether closing would lose anything.
+const composerValues = () => JSON.stringify([...$("#form-event").elements].map((i) => (i.type === "checkbox" ? i.checked : i.value)));
 function composerDirty() {
-  // "confirm only if something was typed" - only meaningful for a new event.
-  return state.composer.mode === "new" && $("#f-title").value.trim().length > 0;
+  return composerValues() !== state.composer.initial;
 }
-function closeComposer(force) {
-  if (!force && composerDirty() && !confirm("Discard this event?")) return;
-  $("#composer").classList.remove("composer--in");
-  setTimeout(() => { $("#composer").hidden = true; }, 240);
+async function closeComposer(force) {
+  if (!force && composerDirty()) {
+    const edit = state.composer.mode === "edit";
+    const ok = await confirmSheet({
+      title: edit ? "Discard your changes?" : "Discard this event?",
+      body: "What you typed won't be saved.", confirm: "Discard", cancel: "Keep editing", danger: true,
+    });
+    if (!ok) return;
+  }
   state.composer.open = false;
+  await closeSheet($("#composer"));
 }
 function syncComposerDisabled() {
   const allday = $("#f-allday").checked;
-  document.querySelectorAll(".time-only input").forEach((i) => (i.disabled = allday));
-  const repeats = !!$("#f-freq").value;
-  document.querySelectorAll(".repeat-only input").forEach((i) => (i.disabled = !repeats));
-  $("#f-signup-fields").hidden = !$("#f-signup").checked;
+  $$("#composer .time-only").forEach((n) => (n.hidden = allday));
+  const freq = $("#f-freq").value;
+  $$("#composer .repeat-only").forEach((n) => (n.hidden = !freq));
+  $("#f-interval-label").textContent = { DAILY: "Every how many days", WEEKLY: "Every how many weeks", MONTHLY: "Every how many months" }[freq] || "Every";
+  $$("#composer .signup-only").forEach((n) => (n.hidden = !$("#f-signup").checked));
 }
 
 async function saveComposer() {
@@ -2176,9 +2181,9 @@ async function saveComposer() {
   const fail = (t) => { msg.textContent = t; msg.scrollIntoView({ block: "center", behavior: SMOOTH }); };
   const title = $("#f-title").value.trim();
   const date = $("#f-date").value;
-  if (!title || !date) { fail("Give it a title and a date."); return; }
+  if (!title || !date) { fail(title ? "Pick a date." : "Give it a title first."); return; }
   if (state.composer.mode === "new" && !(await ensureMember())) {
-    fail("Set a display name first so the group knows who added this.");
+    fail("Add your name first so the group knows who added this.");
     return;
   }
   const allday = $("#f-allday").checked;
@@ -2218,9 +2223,14 @@ async function saveComposer() {
   try {
     const dropped = await saveEvent(payload, state.composer.eventId);
     closeComposer(true);
+    // Land on the event, wherever in the year it is.
+    const [y, m] = date.split("-").map(Number);
+    state.visible = { year: y, month: m };
+    state.selectedDate = date;
     await loadData();
+    toast(state.composer.mode === "edit" ? "Changes saved" : "Added to the calendar", { kind: "ok" });
     if (payload.signup_label && dropped.includes("signup_label")) {
-      alert("Event saved, but the sign-up sheet isn't set up on the server yet, so it wasn't turned on.");
+      toast("Event saved, but the sign-up sheet isn't set up on the server yet, so it wasn't turned on.", { kind: "error", ms: 7000 });
     }
   } catch (e) { fail(friendly(e)); }
   finally { $("#btn-save-event").disabled = false; }
@@ -2233,36 +2243,34 @@ function openCategories() {
     wrap.innerHTML = "";
     for (const c of state.categories) {
       const row = el("div", "category-row");
-      row.innerHTML =
-        `<span class="swatch" style="background:${c.color}"></span>` +
-        `<input class="name" type="text" value="${escapeHtml(c.name)}" />` +
-        `<input type="color" value="${c.color}" />`;
-      const [nameInput, colorInput] = row.querySelectorAll("input");
-      const save = el("button", "btn", "Save");
-      save.type = "button";
-      save.onclick = async () => {
-        try { await updateCategory(c.id, { name: nameInput.value.trim(), color: colorInput.value }); await loadData(); draw(); }
-        catch (e) { alert(friendly(e)); }
+      const color = el("input"); color.type = "color"; color.value = c.color; color.setAttribute("aria-label", `Color for ${c.name}`);
+      const name = el("input"); name.type = "text"; name.value = c.name; name.maxLength = 60; name.setAttribute("aria-label", "Name");
+      // Saves as you leave the field; there's no separate button to forget.
+      const save = async () => {
+        const nm = name.value.trim();
+        if (!nm) { name.value = c.name; return; }
+        try { await updateCategory(c.id, { name: nm, color: color.value }); await loadData(); toast("Category saved", { kind: "ok" }); }
+        catch (e) { oops(e); }
       };
-      const del = el("button", "btn btn--danger", "Delete");
-      del.type = "button";
-      del.onclick = async () => {
-        if (!confirm(`Delete category "${c.name}"? Events keep their date but lose the label.`)) return;
+      color.onchange = save;
+      name.onchange = save;
+      row.append(color, name, iconBtn("trash", `Delete ${c.name}`, async () => {
+        if (!(await confirmSheet({ title: `Delete “${c.name}”?`, body: "Its events stay on the calendar without a category.", confirm: "Delete", danger: true }))) return;
         try { await deleteCategory(c.id); await loadData(); draw(); }
-        catch (e) { alert(friendly(e)); }
-      };
-      row.append(save, del);
+        catch (e) { oops(e); }
+      }, 20));
       wrap.appendChild(row);
     }
   };
   draw();
-  $("#btn-add-category").onclick = async () => {
+  $("#form-category").onsubmit = async (e) => {
+    e.preventDefault();
     const name = $("#c-name").value.trim();
-    if (!name) return;
+    if (!name) { $("#c-name").focus(); return; }
     try { await createCategory(name, $("#c-color").value); $("#c-name").value = ""; await loadData(); draw(); }
-    catch (e) { alert(friendly(e)); }
+    catch (err) { oops(err); }
   };
-  $("#dialog-categories").showModal();
+  openSheet($("#dialog-categories"));
 }
 
 function exportIcs() {
@@ -2293,17 +2301,40 @@ function exportIcs() {
 async function refreshAuthUI() {
   const s = state.session;
   const signedIn = isEmailUser(s);
-  $("#auth-signed-out").hidden = signedIn;
+  $("#auth-signed-out").hidden = signedIn || state.linkSent;
+  $("#auth-sent").hidden = signedIn || !state.linkSent;
   $("#auth-signed-in").hidden = !signedIn;
+  $("#btn-manage-categories").hidden = !state.isAdmin;
   if (signedIn) {
     $("#auth-who").textContent = s.user.email;
-    $("#auth-admin-note").textContent = state.isAdmin
-      ? "Admin: you can edit and delete anything on the calendar."
-      : "Anyone can add events and manage their own. Admin rights (edit/delete everything, categories) need this email on the admin list.";
+    $("#auth-admin-note").textContent = state.isAdmin ? "" : "This email isn't on the admin list, so you can only change your own events.";
   }
-  $$(".js-admin").forEach((b) => { b.textContent = state.isAdmin ? "Admin ✓" : "Admin"; });
+  $$(".js-admin-label").forEach((b) => { b.textContent = state.isAdmin ? "Admin" : signedIn ? "Your sign-in" : "Admin sign in"; });
   document.body.classList.toggle("admin", state.isAdmin);
   await refreshInviteBox();
+}
+function openAdmin() {
+  refreshReminderStatus();
+  openSheet($("#dialog-auth"));
+}
+async function sendAdminLink() {
+  const email = $("#auth-email").value.trim();
+  const msg = $("#auth-msg");
+  msg.textContent = "";
+  if (!email || !$("#auth-email").checkValidity()) { msg.textContent = "Enter a full email address."; $("#auth-email").focus(); return; }
+  const b = $("#btn-send-link");
+  // The server only allows a couple of these an hour, so never send twice.
+  if (b.disabled) return;
+  b.disabled = true;
+  b.textContent = "Sending";
+  try {
+    await sendMagicLink(email);
+    state.linkSent = true;
+    $("#auth-sent-to").textContent = email;
+    await refreshAuthUI();
+  } catch (e) {
+    msg.textContent = /rate limit/i.test(e.message || "") ? "Too many sign-in emails were sent just now. Wait an hour, then try again." : friendly(e);
+  } finally { b.disabled = false; b.textContent = "Email me a link"; }
 }
 async function computeIsAdmin() {
   if (!isEmailUser(state.session)) { state.isAdmin = false; return; }
@@ -2316,25 +2347,63 @@ async function computeIsAdmin() {
 }
 
 // ---------- reminders (push) ----------
-async function toggleReminders() {
-  if (!pushSupported()) {
-    alert("This browser can't do push notifications. On iPhone, add the app to your Home Screen first, then try again.");
-    return;
-  }
+const isIos = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+async function setReminders(on) {
   try {
-    const st = await pushStatus();
-    if (st.subscribed) { await pushUnsubscribe(); setStatus("Reminders turned off on this device."); }
-    else { await pushSubscribe(); setStatus("Reminders are on for this device."); }
-    await refreshRemindersButton();
-  } catch (e) { alert(friendly(e)); }
+    if (on) { await pushSubscribe(); toast("Reminders are on for this device", { kind: "ok" }); }
+    else { await pushUnsubscribe(); toast("Reminders are off for this device"); }
+  } catch (e) { oops(e); }
+  await refreshRemindersButton();
 }
 async function refreshRemindersButton() {
-  if (!pushSupported()) return;
+  const box = $("#me-push"), hint = $("#me-push-hint"), bells = $$(".js-reminders");
+  const say = (t) => { hint.textContent = t; hint.hidden = !t; };
+  if (!pushSupported()) {
+    box.disabled = true;
+    $("#me-chat").disabled = true;
+    const ios = isIos() && !isInstalled();
+    say(ios ? "On iPhone, add the app to your Home Screen first" : "This browser can't show notifications");
+    bells.forEach((b) => { b.hidden = !ios; b.onclick = openMe; });
+    return;
+  }
   const st = await pushStatus();
-  $$(".js-reminders").forEach((btn) => {
-    btn.textContent = st.subscribed ? "Reminders on" : "Reminders";
-    btn.setAttribute("aria-pressed", st.subscribed ? "true" : "false");
-  });
+  const blocked = st.permission === "denied";
+  box.checked = st.subscribed;
+  box.disabled = blocked && !st.subscribed;
+  $("#me-chat").disabled = !st.subscribed;
+  say(blocked ? "Blocked. Allow notifications for this app in your device settings." : "");
+  // The header bell is an invitation: once reminders are on it goes away.
+  bells.forEach((b) => { b.hidden = st.subscribed || blocked; b.onclick = () => setReminders(true); });
+}
+
+// ---------- you + settings ----------
+let installEvent = null;
+function refreshMe() {
+  const name = state.members.get(state.myUserId) || "";
+  const face = (size) => {
+    if (name) return avatar(name, state.myUserId, size);
+    const a = el("span", "avatar avatar--none" + (size ? ` avatar--${size}` : ""));
+    a.appendChild(icon("user", size === "l" ? 28 : 20));
+    return a;
+  };
+  $$(".js-me").forEach((b) => b.replaceChildren(face("")));
+  $("#me-avatar").replaceChildren(face("l"));
+  $("#me-name").textContent = name || "Add your name";
+  $("#me-sub").textContent = state.isAdmin ? "Admin" : name ? plural(state.members.size, "person", "people") + " in the group" : "So the group knows who you are";
+  $("#me-edit").textContent = name ? "Edit name" : "Add name";
+  $("#me-chat").checked = !state.chat.muted;
+  $("#me-install").hidden = isInstalled() || !(installEvent || isIos());
+  $("#me-tz").textContent = `All times are ${tzAbbrev()}`;
+}
+function openMe() {
+  refreshMe();
+  refreshRemindersButton();
+  openSheet($("#dialog-me"));
+}
+async function installApp() {
+  if (installEvent) { installEvent.prompt(); installEvent = null; refreshMe(); return; }
+  await confirmSheet({ title: "Add it to your Home Screen", body: "In Safari, tap the Share button, then “Add to Home Screen”. Open the app from there and you can turn on reminders.", confirm: "Got it", cancel: "Close" });
 }
 
 // ---------- misc ----------
@@ -2375,6 +2444,7 @@ async function refreshOnReturn(onlyIfNewDay) {
     }
     if (state.reading.date === old) state.reading.date = today;
   }
+  if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then((reg) => reg && reg.update()).catch(() => {});
   await loadData();
   if (state.activeTab === "reading") renderReading();
   if (state.chat.loaded) await loadChat(); else await probeUnread();
@@ -2385,16 +2455,18 @@ async function refreshOnReturn(onlyIfNewDay) {
 async function ensureGroupAccess() {
   const linkCode = takeCodeFromUrl();
   if (await hasGroupAccess()) return;
+  dropCache();
+  renderAll();
   const dlg = $("#dialog-join");
   let joined = false;
   await new Promise((resolve) => {
     const tryCode = async (code) => {
       const msg = $("#join-msg");
-      msg.textContent = "Checking...";
+      msg.textContent = "";
       $("#btn-join").disabled = true;
       try {
         const res = await joinGroup(code);
-        if (res === "ok") { joined = true; dlg.close(); resolve(); return; }
+        if (res === "ok") { joined = true; closeSheet(dlg); resolve(); return; }
         msg.textContent = res === "wait"
           ? "Too many wrong codes just now. Try again in 10 minutes."
           : "That code isn't right. Check it and try again.";
@@ -2402,10 +2474,9 @@ async function ensureGroupAccess() {
       finally { $("#btn-join").disabled = false; }
     };
     // Browsers let a second Escape close a dialog regardless, so reopen it.
-    dlg.addEventListener("cancel", (e) => e.preventDefault());
-    dlg.addEventListener("close", () => { if (!joined) dlg.showModal(); });
+    dlg.addEventListener("close", () => { if (!joined) openSheet(dlg); });
     $("#form-join").addEventListener("submit", (e) => { e.preventDefault(); tryCode($("#join-code").value); });
-    dlg.showModal();
+    openSheet(dlg);
     if (linkCode) { $("#join-code").value = linkCode; tryCode(linkCode); }
   });
 }
@@ -2413,6 +2484,13 @@ async function refreshInviteBox() {
   const code = state.isAdmin ? await fetchInviteCode() : null;
   $("#invite-box").hidden = !code;
   $("#invite-code").textContent = code || "";
+  $("#btn-copy-invite").textContent = navigator.share ? "Share link" : "Copy link";
+}
+async function shareInvite() {
+  const url = inviteLink($("#invite-code").textContent);
+  if (navigator.share) { navigator.share({ title: "Connection Group", text: "Join our Connection Group app", url }).catch(() => {}); return; }
+  try { await navigator.clipboard.writeText(url); toast("Invite link copied", { kind: "ok" }); }
+  catch { askSheet({ title: "Copy this link", label: "Invite link", value: url, confirm: "Done", maxLength: 500 }); }
 }
 async function refreshReminderStatus() {
   const host = $("#reminder-status");
@@ -2420,12 +2498,198 @@ async function refreshReminderStatus() {
   if (!state.isAdmin) return;
   const last = await fetchReminderLastRun();
   const mins = last ? Math.max(0, Math.round((Date.now() - last) / 60000)) : null;
+  const ok = mins !== null && mins <= 20;
+  host.className = "statuschip " + (ok ? "statuschip--ok" : "statuschip--bad");
   host.textContent = mins === null
     ? "Reminders: the schedule hasn't run yet."
-    : mins <= 20
-      ? `Reminders are working (checked ${mins} min ago).`
+    : ok ? `Reminders are working (checked ${mins} min ago).`
       : `Reminders may have stopped. Last check: ${formatDateTime(last)}.`;
 }
+
+// ---------- opening tab, updates, keyboard ----------
+function takeStartTab() {
+  const params = new URLSearchParams(location.search);
+  const deep = params.get("chat") ? "chat" : params.get("read") ? "reading" : params.get("event") ? "calendar" : null;
+  if (params.get("chat") || params.get("read")) history.replaceState(null, "", location.pathname + location.hash);
+  if (deep) return deep;
+  let saved = null;
+  try { saved = localStorage.getItem(TAB_KEY); } catch { /* ignore */ }
+  return ["chat", "reading"].includes(saved) ? saved : "calendar";
+}
+
+// The service worker says which version it now serves. If this page is older
+// (the app sat open in the background), offer the new one.
+const BUILD = new URL(import.meta.url).searchParams.get("v");
+function onWorkerMessage(e) {
+  if (!e.data || e.data.type !== "version" || e.data.build === BUILD) return;
+  toast("There's a new version of the app", { action: "Update", ms: 20000, onAction: () => location.reload() });
+}
+
+// iPhones slide the keyboard over the page instead of resizing it, which would
+// push the header away and hide the message box. Fit the app to what's left.
+function watchKeyboard() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const root = document.documentElement;
+  const fit = () => {
+    const kb = Math.round(window.innerHeight - vv.height);
+    if (!isDesktop() && kb > 120 && vv.scale < 1.05) {
+      root.style.setProperty("--app-h", `${Math.round(vv.height)}px`);
+      root.style.setProperty("--kb", `${kb}px`);
+      window.scrollTo(0, 0);
+      const log = $("#chat-log");
+      if (document.activeElement === $("#chat-input")) log.scrollTop = log.scrollHeight;
+    } else {
+      root.style.removeProperty("--app-h");
+      root.style.removeProperty("--kb");
+    }
+  };
+  vv.addEventListener("resize", fit);
+}
+
+// ---------- controls that exist from the first paint ----------
+function wireControls() {
+  // month nav
+  $("#btn-prev").onclick = () => goMonth(-1);
+  $("#btn-next").onclick = () => goMonth(1);
+  $("#btn-today").onclick = goToday;
+
+  // Swipe the month; the grid follows the finger and the new month slides in.
+  const grid = $("#grid");
+  let x0 = 0, y0 = 0, dx = 0, dragging = false;
+  grid.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false; }, { passive: true });
+  grid.addEventListener("touchmove", (e) => {
+    if (e.touches.length !== 1) return;
+    dx = e.touches[0].clientX - x0;
+    const dy = e.touches[0].clientY - y0;
+    if (!dragging && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5) dragging = true;
+    if (dragging) grid.style.transform = `translateX(${dx * 0.55}px)`;
+  }, { passive: true });
+  const release = () => {
+    if (!dragging) return;
+    dragging = false;
+    grid.style.transform = "";
+    if (Math.abs(dx) > 55) goMonth(dx < 0 ? 1 : -1);
+  };
+  grid.addEventListener("touchend", release);
+  grid.addEventListener("touchcancel", () => { dx = 0; release(); });
+
+  // A hairline appears under the header once content scrolls beneath it.
+  for (const [scroller, view] of [["#cal-scroll", "#view-calendar"], ["#reading-scroll", "#view-reading"], ["#chat-log", "#view-chat"]]) {
+    const head = $(`${view} .viewhead`);
+    $(scroller).addEventListener("scroll", (e) => head.classList.toggle("is-stuck", e.target.scrollTop > 4), { passive: true });
+  }
+
+  // re-lay out when crossing the desktop breakpoint
+  matchMedia("(min-width: 1100px)").addEventListener("change", () => {
+    for (const v of ["#view-chat", "#view-reading"]) $(v).classList.remove("is-open");
+    renderAll();
+    setTab(state.activeTab);
+  });
+  watchKeyboard();
+
+  const net = () => { $("#offline").hidden = navigator.onLine; };
+  window.addEventListener("offline", net);
+  window.addEventListener("online", () => { net(); if (lastRefresh) { lastRefresh = 1; refreshOnReturn(false); } });
+  net();
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvent = e; refreshMe(); });
+
+  // composer
+  $("#btn-new-event").onclick = () => startNewEvent(state.selectedDate);
+  $("#fab").onclick = () => startNewEvent(state.selectedDate);
+  $("#btn-cancel-event").onclick = () => closeComposer(false);
+  $("#btn-delete-event").onclick = async () => {
+    const ev = state.events.find((x) => x.id === state.composer.eventId);
+    if (!ev) return;
+    if (!(await confirmSheet({
+      title: `Delete “${ev.title}”?`,
+      body: ev.rrule ? "Every date in this series comes off the calendar, along with its RSVPs." : "It comes off everyone's calendar, along with its RSVPs.",
+      confirm: "Delete", danger: true,
+    }))) return;
+    try { await deleteEvent(ev.id); closeComposer(true); await loadData(); toast("Event deleted"); }
+    catch (e) { $("#form-msg").textContent = friendly(e); }
+  };
+  $("#f-allday").onchange = syncComposerDisabled;
+  $("#f-freq").onchange = syncComposerDisabled;
+  $("#f-signup").onchange = syncComposerDisabled;
+  $("#form-event").addEventListener("submit", (e) => { e.preventDefault(); saveComposer(); });
+  // Return in a one-line field shouldn't save a half-filled event.
+  $("#form-event").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    if (e.metaKey || e.ctrlKey) { e.preventDefault(); saveComposer(); }
+    else if (e.target.tagName === "INPUT") { e.preventDefault(); e.target.blur(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    // Sheets handle Escape themselves; this is for the desktop side panels.
+    if (e.key !== "Escape" || !isDesktop() || state.activeTab === "calendar" || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    setTab("calendar");
+  });
+
+  // tabs / chat / reading
+  for (const t of ["calendar", "chat", "reading"]) $(`#tab-${t}`).onclick = () => tapTab(t);
+  $("#btn-chat").onclick = () => setTab(state.activeTab === "chat" ? "calendar" : "chat");
+  $("#chat-close").onclick = () => setTab("calendar");
+  $("#btn-reading").onclick = () => setTab(state.activeTab === "reading" ? "calendar" : "reading");
+  $("#reading-close").onclick = () => setTab("calendar");
+  $("#rdsub-today").onclick = () => { state.reading.sub = "today"; renderReading(); $("#reading-scroll").scrollTop = 0; };
+  $("#rdsub-plan").onclick = () => { state.reading.sub = "plan"; renderReading(); $("#reading-scroll").scrollTop = 0; };
+  const input = $("#chat-input");
+  const log = $("#chat-log");
+  $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat(); });
+  // Keep the keyboard up when tapping Send.
+  $("#chat-send").addEventListener("pointerdown", (e) => e.preventDefault());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
+  });
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(120, Math.max(44, input.scrollHeight)) + "px";
+    setSendReady();
+  });
+  input.addEventListener("focus", () => { if (navigator.maxTouchPoints) document.body.classList.add("is-typing"); });
+  // Wait a beat: bringing the tabs back mid-tap would move the thing being tapped.
+  input.addEventListener("blur", () => setTimeout(() => {
+    if (document.activeElement !== input) document.body.classList.remove("is-typing");
+  }, 160));
+  log.addEventListener("click", () => input.blur());
+  const far = () => log.scrollHeight - log.scrollTop - log.clientHeight > 320;
+  log.addEventListener("scroll", () => { $("#chat-jump").hidden = !far(); }, { passive: true });
+  $("#chat-jump").onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: SMOOTH });
+  $("#chat-emoji").onclick = toggleEmojiPop;
+  $("#attach-open").onclick = openAttachPicker;
+  document.addEventListener("click", (e) => {
+    const pop = $("#emoji-pop");
+    if (!pop.hidden && !pop.contains(e.target) && !e.target.closest("#chat-emoji")) pop.hidden = true;
+  });
+
+  // you + settings
+  $$(".js-me").forEach((b) => (b.onclick = openMe));
+  $("#me-edit").onclick = async () => { if (state.myUserId || (await ensureMember())) { if (await changeName()) toast("Name saved", { kind: "ok" }); } };
+  $("#me-push").onchange = (e) => setReminders(e.target.checked);
+  $("#me-chat").onchange = (e) => setChatMuted(!e.target.checked);
+  $("#me-install").onclick = installApp;
+  $("#lnk-export").onclick = () => { exportIcs(); toast("Calendar file saved. Open it to add the events."); };
+  refreshRemindersButton();
+
+  // admin
+  $$(".js-admin").forEach((b) => (b.onclick = openAdmin));
+  $("#form-auth").addEventListener("submit", (e) => { e.preventDefault(); sendAdminLink(); });
+  $("#form-auth").noValidate = true;
+  $("#btn-resend").onclick = () => { state.linkSent = false; refreshAuthUI(); };
+  $("#btn-sign-out").onclick = async () => { dropCache(); await signOut(); location.reload(); };   // reload starts a fresh member session
+  $("#btn-copy-invite").onclick = shareInvite;
+  $("#btn-new-invite").onclick = async () => {
+    if (!(await confirmSheet({ title: "Make a new code?", body: "The old code and link stop working. Everyone already in the group stays in.", confirm: "New code" }))) return;
+    try { $("#invite-code").textContent = await newInviteCode(); toast("New code is ready to share", { kind: "ok" }); }
+    catch (e) { oops(e); }
+  };
+  $("#btn-manage-categories").onclick = openCategories;
+
+  $("#dialog-event").addEventListener("close", () => { state.openOcc = null; });
+  $("#form-reading").addEventListener("submit", (e) => { e.preventDefault(); saveReadingFromDialog(); });
+}
+
 
 // ---------- init ----------
 async function init() {
@@ -2433,17 +2697,27 @@ async function init() {
   state.selectedDate = state.todayStr;
   const [ty, tm] = state.todayStr.split("-").map(Number);
   state.visible = { year: ty, month: tm };
+  hydrateIcons();
+  wireControls();
+  restoreCache();
+  renderAll();
   setStatus("");
+  const startTab = takeStartTab();
+  setTab(startTab);
 
   if ("serviceWorker" in navigator) {
-    try { await navigator.serviceWorker.register("./sw.js"); } catch (e) { console.warn("SW failed", e); }
+    navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+    navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("SW failed", e));
   }
 
   state.session = await getSession();
   if (!isEmailUser(state.session)) {
     try { state.session = await ensureAnonSession(); } catch (e) { console.warn("anon session failed", e); }
   }
-  state.myUserId = state.session && state.session.user ? state.session.user.id : null;
+  const uid = state.session && state.session.user ? state.session.user.id : null;
+  // No session while offline is normal; a different one means someone else's copy.
+  if (uid && state.loaded && uid !== state.myUserId) { dropCache(); renderAll(); }
+  state.myUserId = uid || state.myUserId;
   await computeIsAdmin();
   await refreshAuthUI();
 
@@ -2457,142 +2731,6 @@ async function init() {
     if (location.hash.includes("access_token")) history.replaceState(null, "", location.pathname + location.search);
   });
 
-  // month nav
-  $("#btn-prev").onclick = () => goMonth(-1);
-  $("#btn-next").onclick = () => goMonth(1);
-  $("#btn-today").onclick = () => { const [y, m] = state.todayStr.split("-").map(Number); state.visible = { year: y, month: m }; state.selectedDate = state.todayStr; state.focusedKey = null; renderAll(); };
-
-  // grid swipe (mobile) -> month change
-  let tx = 0, ty0 = 0;
-  const grid = $("#grid");
-  grid.addEventListener("touchstart", (e) => { tx = e.changedTouches[0].clientX; ty0 = e.changedTouches[0].clientY; }, { passive: true });
-  grid.addEventListener("touchend", (e) => {
-    const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty0;
-    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) goMonth(dx < 0 ? 1 : -1);
-  }, { passive: true });
-
-  // re-render on breakpoint cross
-  let wasDesktop = isDesktop();
-  window.addEventListener("resize", () => {
-    const now = isDesktop();
-    if (now !== wasDesktop) { wasDesktop = now; renderAll(); }
-  });
-
-  // composer
-  $("#btn-new-event").onclick = () => startNewEvent(state.selectedDate);
-  $("#composer-close").onclick = () => closeComposer(false);
-  $("#btn-cancel-event").onclick = () => closeComposer(false);
-  $("#btn-save-event").onclick = saveComposer;
-  $("#btn-delete-event").onclick = async () => {
-    if (!state.composer.eventId) return;
-    if (!confirm("Delete this event and all its occurrences?")) return;
-    try { await deleteEvent(state.composer.eventId); closeComposer(true); await loadData(); }
-    catch (e) { $("#form-msg").textContent = friendly(e); }
-  };
-  $("#f-allday").onchange = syncComposerDisabled;
-  $("#f-freq").onchange = syncComposerDisabled;
-  $("#f-signup").onchange = syncComposerDisabled;
-  $("#form-event").addEventListener("submit", (e) => e.preventDefault());
-  document.addEventListener("keydown", (e) => {
-    if (state.activeTab === "chat" && e.key === "Escape") {
-      if (!$("#attach-sheet").hidden) { e.preventDefault(); closeAttachPicker(); return; }
-      if (isDesktop()) { e.preventDefault(); setTab("calendar"); return; }
-    }
-    if (state.activeTab === "reading" && e.key === "Escape" && isDesktop()) {
-      e.preventDefault(); setTab("calendar"); return;
-    }
-    if (!state.composer.open) return;
-    if (e.key === "Escape") { e.preventDefault(); closeComposer(false); }
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); saveComposer(); }
-  });
-
-  // tabs / chat / reading
-  $("#tab-calendar").onclick = () => setTab("calendar");
-  $("#tab-chat").onclick = () => setTab("chat");
-  $("#tab-reading").onclick = () => setTab("reading");
-  $("#btn-chat").onclick = () => setTab(state.activeTab === "chat" ? "calendar" : "chat");
-  $("#chat-close").onclick = () => setTab("calendar");
-  $("#btn-reading").onclick = () => setTab(state.activeTab === "reading" ? "calendar" : "reading");
-  $("#reading-close").onclick = () => setTab("calendar");
-  $("#rdsub-today").onclick = () => { state.reading.sub = "today"; renderReading(); };
-  $("#rdsub-plan").onclick = () => { state.reading.sub = "plan"; renderReading(); };
-  $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat(); });
-  $("#chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
-  });
-  $("#chat-input").addEventListener("input", (e) => {
-    e.target.style.height = "auto";
-    e.target.style.height = Math.min(120, e.target.scrollHeight) + "px";
-    setSendReady();
-  });
-  $("#chat-emoji").onclick = toggleEmojiPop;
-  $("#attach-open").onclick = () => ($("#attach-sheet").hidden ? openAttachPicker() : closeAttachPicker());
-  $("#attach-cancel").onclick = closeAttachPicker;
-  document.addEventListener("click", (e) => {
-    const pop = $("#emoji-pop");
-    if (!pop.hidden && !pop.contains(e.target) && e.target !== $("#chat-emoji")) pop.hidden = true;
-  });
-
-  // rails / links
-  $("#lnk-categories").onclick = openCategories;
-  $("#lnk-admins").onclick = () => { refreshReminderStatus(); $("#dialog-auth").showModal(); };
-  $("#lnk-export").onclick = exportIcs;
-
-  // admin dialog
-  $$(".js-admin").forEach((b) => (b.onclick = () => { refreshReminderStatus(); $("#dialog-auth").showModal(); }));
-  $("#form-auth").addEventListener("submit", (e) => {
-    if (e.submitter && e.submitter.value === "close") return;
-    e.preventDefault();
-    $("#btn-send-link").click();
-  });
-  $("#btn-send-link").onclick = async () => {
-    const email = $("#auth-email").value.trim();
-    if (!email) return;
-    $("#auth-msg").textContent = "Sending...";
-    try { await sendMagicLink(email); $("#auth-msg").textContent = "Check your email for the sign-in link."; }
-    catch (e) { $("#auth-msg").textContent = friendly(e); }
-  };
-  $("#btn-sign-out").onclick = async () => { await signOut(); location.reload(); };   // reload starts a fresh member session
-  $("#btn-copy-invite").onclick = async () => {
-    const link = inviteLink($("#invite-code").textContent);
-    try { await navigator.clipboard.writeText(link); $("#btn-copy-invite").textContent = "Copied"; }
-    catch { prompt("Copy this link:", link); }
-  };
-  $("#btn-new-invite").onclick = async () => {
-    if (!confirm("Make a new code? The old code and link stop working. Everyone already in stays in.")) return;
-    try { $("#invite-code").textContent = await newInviteCode(); $("#btn-copy-invite").textContent = "Copy invite link"; }
-    catch (e) { alert(friendly(e)); }
-  };
-  $("#btn-manage-categories").onclick = () => { $("#dialog-auth").close(); openCategories(); };
-
-  // name dialog
-  $("#form-name").addEventListener("submit", (e) => {
-    const ok = e.submitter && e.submitter.value === "ok";
-    const val = $("#name-input").value.trim();
-    if (ok && !val) { e.preventDefault(); return; }
-    const r = nameResolver; nameResolver = null;
-    if (r) r(ok && val ? val : null);
-  });
-  $("#dialog-name").addEventListener("close", () => {
-    if (nameResolver) { const r = nameResolver; nameResolver = null; r(null); }
-  });
-  $("#dialog-event").addEventListener("close", () => { state.openOcc = null; });
-
-  // scripture dialog
-  $("#form-reading").addEventListener("submit", (e) => {
-    if (e.submitter && e.submitter.value !== "ok") return;   // Cancel / close
-    e.preventDefault();
-    saveReadingFromDialog();
-  });
-
-  // reminders
-  $$(".js-reminders").forEach((b) => (b.onclick = toggleReminders));
-  refreshRemindersButton();
-
-  // re-run tab layout when crossing the desktop breakpoint
-  const mq = matchMedia("(min-width: 1100px)");
-  mq.addEventListener("change", () => setTab(state.activeTab));
-
   await ensureGroupAccess();
   await loadData();
   openDeepLinkedEvent();
@@ -2600,6 +2738,9 @@ async function init() {
   document.addEventListener("visibilitychange", () => refreshOnReturn(false));
   window.addEventListener("focus", () => refreshOnReturn(false));
   setInterval(() => refreshOnReturn(true), 60000);
+
+  state.ready = true;
+  if (state.activeTab !== "calendar") setTab(state.activeTab);
 
   // chat: passive unread badge + live subscription for the session
   probeUnread();
@@ -2647,13 +2788,6 @@ async function init() {
       refreshSignupViews(row.event_id);
     });
   }
-
-  const params = new URLSearchParams(location.search);
-  const deep = params.get("chat") ? "chat" : params.get("read") ? "reading" : null;
-  if (deep) history.replaceState(null, "", location.pathname);
-  let startTab = deep;
-  try { startTab = deep || localStorage.getItem(TAB_KEY) || "calendar"; } catch { /* ignore */ }
-  setTab(["chat", "reading"].includes(startTab) ? startTab : "calendar");
 }
 
 window.__gc = state;

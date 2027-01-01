@@ -79,9 +79,9 @@ These let you run the "Send reminders" workflow by hand as a backup. The regular
 schedule runs in Supabase; see step 13.
 
 ### 6. Try it
-- Open your Pages URL. Click **Admin**, enter a seeded admin email, click the link
+- Open your Pages URL. Tap your picture (top right) → **Admin sign in**, enter a seeded admin email, click the link
   in your inbox. Add an event.
-- Click **Reminders** to opt in (on iPhone: Share → Add to Home Screen first, open
+- Tap the bell, or your picture → **Event reminders**, to opt in (on iPhone: Share → Add to Home Screen first, open
   from the icon, then opt in).
 - Install: browser menu → Install / Add to Home Screen. Share the plain URL with
   the group — they don't sign in.
@@ -103,7 +103,7 @@ npx supabase secrets set \
 
 Then fill `PROJECT_REF` and the same `WEBHOOK_SECRET` into `supabase/06_chat_push.sql`
 and run it (adds the `notify_chat` column + the trigger). Anyone who has tapped
-**Reminders** now also gets a push per message; the chat panel has a **Mute chat**
+**Event reminders** now also gets a push per message; the chat has a bell
 toggle to opt out of just chat.
 
 ### 8. (Optional) Daily scripture log
@@ -136,7 +136,7 @@ Run `supabase/13_group_access.sql` after every other numbered script, once the
 app is deployed. New devices must then enter the invite code (or open the invite
 link) before they can read anything; people already using the app keep access.
 The script's result shows the code. Admins can also copy the link or change the
-code from **Admin** in the app.
+code from **Admin** (behind your picture, top right) in the app.
 
 ### 12. (Optional) Reading plan + reactions
 Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first). Reading has
@@ -185,13 +185,19 @@ public/                 the app (this is what GitHub Pages serves)
   app.js                wiring / state
   config.js             <-- the only file you edit to configure
   sw.js                 service worker (offline + push)
-  lib/                  supabase, tz, recurrence, events, auth, push, calendar
+  lib/                  supabase, tz, recurrence, events, auth, push, calendar,
+                        ui (icons, sheets, toasts, ask/confirm)
+  fonts/                bundled typefaces + licence
   icons/
 supabase/               SQL to run once, in numeric order
 scripts/                node scripts (VAPID, icons, reminder sender, dev server)
 .github/workflows/       deploy-pages.yml, reminders.yml
 docs/architecture.md     design decisions, data model, known limits
 ```
+
+When you change `app.js` or `styles.css`, raise the build number in both `sw.js`
+(`BUILD`) and `index.html` (`?v=`), so installed phones never mix old and new
+files. `npm test` fails if the two don't match.
 
 ## Known limitations (v1)
 
