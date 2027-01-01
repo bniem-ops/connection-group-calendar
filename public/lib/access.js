@@ -39,3 +39,9 @@ export function takeCodeFromUrl() {
   history.replaceState(null, "", location.pathname + location.search);
   try { return decodeURIComponent(m[1]); } catch { return ""; }
 }
+
+// When the scheduled reminder job last ran. Admins only; null if it never has.
+export async function fetchReminderLastRun() {
+  const { data, error } = await supabase.from("reminder_status").select("last_run_at").maybeSingle();
+  return error || !data || !data.last_run_at ? null : new Date(data.last_run_at);
+}

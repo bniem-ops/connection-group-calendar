@@ -1,9 +1,8 @@
 name: Send reminders
 
 on:
-  schedule:
-    # Every 15 minutes. GitHub may delay runs under load; the job is idempotent.
-    - cron: "*/15 * * * *"
+  # Reminders are scheduled in Supabase (supabase/14_reminder_schedule.sql).
+  # This is a manual backup.
   workflow_dispatch: {}
 
 jobs:

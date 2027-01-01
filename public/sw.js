@@ -1,6 +1,6 @@
 /* Group Calendar service worker: offline shell cache + Web Push handling. */
 
-const CACHE = "gc-shell-v22";
+const CACHE = "gc-shell-v23";
 const SHELL = [
   "./",
   "./index.html",

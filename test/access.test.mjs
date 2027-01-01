@@ -83,4 +83,26 @@ test("group invite code", async () => {
 
   const bodies = (await db.query("select body from messages order by body")).rows.map((r) => r.body);
   assert.deepEqual(bodies, ["[removed]", "hi"]);
+
+  // 14: reminder schedule. pg_cron and pg_net are stand-ins.
+  await db.exec(`create schema cron; create schema net;
+    create table cron.job (jobname text primary key, schedule text, command text, active boolean default true);
+    create table cron.job_run_details (end_time timestamptz);
+    create function cron.schedule(n text, s text, c text) returns int language sql as
+      $$ insert into cron.job values (n, s, c) on conflict (jobname) do update set schedule = s, command = c; select 1 $$;
+    create table net.calls (url text, headers jsonb);
+    create function net.http_post(url text, headers jsonb, body jsonb, timeout_milliseconds int) returns int language sql as
+      $$ insert into net.calls values (url, headers); select 1 $$;`);
+  const schedule = (await sql("14_reminder_schedule.sql")).replace(/^create extension.*$/gm, "");
+  await db.exec(schedule);
+  await db.exec(schedule);
+  const jobs = (await db.query("select command from cron.job order by jobname")).rows;
+  assert.equal(jobs.length, 2);
+  for (const j of jobs) await db.exec(j.command);
+  const [call] = (await db.query("select headers->>'x-reminder-secret' h, (select secret from reminder_secret) s from net.calls")).rows;
+  assert.ok(call.s.length >= 64 && call.h === call.s);
+  for (const who of [[null], [MEMBER], [ADMIN, "boss@example.com"]])
+    assert.equal((await as(who[0], "select * from reminder_secret", who[1])).length, 0, "secret stays hidden");
+  assert.equal((await as(MEMBER, "select * from reminder_status")).length, 0);
+  assert.equal((await as(ADMIN, "select * from reminder_status", "boss@example.com")).length, 1);
 });
