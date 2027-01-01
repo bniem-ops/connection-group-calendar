@@ -100,7 +100,7 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 
 | # | Decision | Why | Revisit by |
 |---|---|---|---|
-| 1 | **Scheduler = GitHub Actions cron** (`*/15`) | No extra tooling; user knows GitHub; fully in-repo | Move to a Supabase scheduled Edge Function for tighter timing / no dormancy rule |
+| 1 | **Scheduler = Supabase pg_cron → Edge Function** (`*/5`) | GitHub Actions cron started hours apart and switched off after 60 quiet days | — |
 | 2 | **Anonymous Supabase session** for push subscribers | Clean per-device ownership of the subscription row, no login UI | — |
 | 3 | **Recurrence editing = cancel-occurrence only** | "Edit just this one" needs override UI + merge logic | Fill in `event_exceptions` `modified` path + editor |
 | 4 | Optional `url` field on events | Cheap, useful for call links | — |

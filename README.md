@@ -6,7 +6,7 @@ reminders before events.
 
 - **Frontend:** plain HTML/CSS/JS in `public/`, no build step. Deployed to GitHub Pages.
 - **Backend:** Supabase (Postgres + Auth + Row Level Security).
-- **Reminders:** standard Web Push, sent by a GitHub Actions cron job (`scripts/send-reminders.mjs`).
+- **Reminders:** standard Web Push, sent by a Supabase Edge Function every 5 minutes (`supabase/14_reminder_schedule.sql`).
 
 No app store, no Firebase, no server to run. Target cost: $0.
 
@@ -75,11 +75,8 @@ Add three (values are in `SECRETS.local.txt`):
 - `VAPID_PRIVATE_KEY`
 - `VAPID_SUBJECT` — `mailto:youremail@example.com`
 
-The "Send reminders" workflow then runs every 15 minutes. Trigger it once by hand
-from the Actions tab to check it's green.
-
-> GitHub disables scheduled workflows after 60 days with no repo commits. A single
-> commit resets that, or switch the cron to an external trigger later.
+These let you run the "Send reminders" workflow by hand as a backup. The regular
+schedule runs in Supabase; see step 13.
 
 ### 6. Try it
 - Open your Pages URL. Click **Admin**, enter a seeded admin email, click the link
@@ -149,6 +146,12 @@ reactions as chat on other people's noted readings. The plan strip and the
 "The plan" sub-tab stay empty until an admin inserts a plan — see the header of
 the SQL file for the `insert` snippet.
 
+### 13. Scheduled reminders
+Edge Functions → Deploy a new function → via editor, named `send-reminders`.
+Paste `supabase/functions/send-reminders/index.ts`, deploy, and turn off JWT
+verification. It uses the `VAPID_*` secrets from step 7. Then run
+`supabase/14_reminder_schedule.sql`. **Admin** in the app shows when it last ran.
+
 ---
 
 ## Local development
@@ -195,7 +198,6 @@ docs/architecture.md     design decisions, data model, known limits
 See `docs/architecture.md` for the full list. The main ones:
 - **iPhone push** needs the app added to the Home Screen and permission granted;
   delivery is best-effort.
-- **Reminder timing is coarse** (~±15 min) because cron runs every 15 min. Use
-  offsets like "1 day" / "1 hour", not "at start".
+- **Reminders go out within about 5 minutes** of their set time.
 - You can **cancel** a single occurrence of a recurring event ("Skip this date"),
   but not edit just one occurrence — edit the whole series or delete + recreate.

@@ -1,6 +1,9 @@
 -- DANGER: drops every Group Calendar table and all its data.
 -- Only use this if you want to start the schema over from scratch.
 
+select cron.unschedule(jobname) from cron.job where jobname in ('send-reminders', 'trim-cron-history');
+drop table if exists reminder_secret    cascade;
+drop table if exists reminder_status    cascade;
 drop table if exists invite_failures    cascade;
 drop table if exists group_access       cascade;
 drop table if exists group_invite       cascade;

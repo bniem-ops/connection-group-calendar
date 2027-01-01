@@ -33,8 +33,9 @@ import {
 } from "./lib/push.js";
 import {
   hasGroupAccess, joinGroup, fetchInviteCode, newInviteCode, inviteLink, takeCodeFromUrl,
+  fetchReminderLastRun,
 } from "./lib/access.js";
-import { fieldsToInstant, ymd, zonedParts, formatTime } from "./lib/tz.js";
+import { fieldsToInstant, ymd, zonedParts, formatTime, formatDateTime } from "./lib/tz.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
@@ -2413,6 +2414,18 @@ async function refreshInviteBox() {
   $("#invite-box").hidden = !code;
   $("#invite-code").textContent = code || "";
 }
+async function refreshReminderStatus() {
+  const host = $("#reminder-status");
+  host.hidden = !state.isAdmin;
+  if (!state.isAdmin) return;
+  const last = await fetchReminderLastRun();
+  const mins = last ? Math.max(0, Math.round((Date.now() - last) / 60000)) : null;
+  host.textContent = mins === null
+    ? "Reminders: the schedule hasn't run yet."
+    : mins <= 20
+      ? `Reminders are working (checked ${mins} min ago).`
+      : `Reminders may have stopped. Last check: ${formatDateTime(last)}.`;
+}
 
 // ---------- init ----------
 async function init() {
@@ -2522,11 +2535,11 @@ async function init() {
 
   // rails / links
   $("#lnk-categories").onclick = openCategories;
-  $("#lnk-admins").onclick = () => $("#dialog-auth").showModal();
+  $("#lnk-admins").onclick = () => { refreshReminderStatus(); $("#dialog-auth").showModal(); };
   $("#lnk-export").onclick = exportIcs;
 
   // admin dialog
-  $$(".js-admin").forEach((b) => (b.onclick = () => $("#dialog-auth").showModal()));
+  $$(".js-admin").forEach((b) => (b.onclick = () => { refreshReminderStatus(); $("#dialog-auth").showModal(); }));
   $("#form-auth").addEventListener("submit", (e) => {
     if (e.submitter && e.submitter.value === "close") return;
     e.preventDefault();
