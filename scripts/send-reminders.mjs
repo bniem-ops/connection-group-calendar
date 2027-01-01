@@ -11,6 +11,7 @@ const { rrulestr } = rrulePkg;
 import {
   SUPABASE_URL, GROUP_TIMEZONE, APP_URL, VAPID_PUBLIC_KEY,
 } from "../public/config.js";
+import { recurringStarts } from "../public/lib/expand.js";
 
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
@@ -30,7 +31,6 @@ if (String(VAPID_PUBLIC_KEY).startsWith("TODO")) fail("public/config.js still ha
 webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 
-const toICSUTC = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 const ymdInTz = (d) =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: GROUP_TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit",
@@ -50,19 +50,12 @@ function expand(event, rangeStart, rangeEnd) {
   if (!event.rrule) {
     if (start >= rangeStart && start < rangeEnd) starts = [start];
   } else {
-    let rule;
     try {
-      rule = rrulestr(`DTSTART:${toICSUTC(start)}\nRRULE:${event.rrule}`);
+      starts = recurringStarts(event, rangeStart, rangeEnd, rrulestr);
     } catch (e) {
       console.warn("bad rrule", event.id, e.message);
       return [];
     }
-    let until = rangeEnd;
-    if (event.recurrence_end) {
-      const re = new Date(`${event.recurrence_end}T23:59:59Z`);
-      if (re < until) until = re;
-    }
-    starts = rule.between(rangeStart, until, true);
   }
   return starts
     .map((s) => ({ start: s, date: ymdInTz(s) }))
@@ -132,7 +125,7 @@ async function main() {
     const payload = JSON.stringify({
       title: ev.title,
       body,
-      url: `${String(APP_URL).replace(/\/$/, "")}/?event=${ev.id}`,
+      url: `${String(APP_URL).replace(/\/$/, "")}/?event=${ev.id}&date=${occ.date}`,
       tag: key,
     });
 

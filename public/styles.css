@@ -221,6 +221,10 @@ button { font: inherit; color: inherit; }
 .cell--sel .cell__num {
   border: 1px solid var(--color-accent); color: var(--color-accent-800); border-radius: 50%;
 }
+/* Mobile: today keeps its solid circle when selected, so it needs light text. */
+@media (max-width: 1099.98px) {
+  .cell--today.cell--sel .cell__num { color: #f3f2f2; }
+}
 .cell__dots { display: flex; gap: 3px; margin-top: 6px; min-height: 5px; }
 .cell--today .cell__dots, .cell--sel .cell__dots { margin-top: 4px; }
 .cell__dots i { width: 5px; height: 5px; border-radius: 50%; display: block; }

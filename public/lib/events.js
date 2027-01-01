@@ -49,7 +49,7 @@ export async function fetchEvents() {
 // retry - the feature just won't persist until the migration lands.
 const OPTIONAL_EVENT_COLS = ["photo_url", "asks_rsvp", "collects_bring_list", "signup_label", "signup_slots"];
 
-async function writeEventRow(row, existingId) {
+async function writeEventRow(row, existingId, dropped) {
   for (let attempt = 0; attempt < OPTIONAL_EVENT_COLS.length + 1; attempt++) {
     const res = existingId
       ? await supabase.from("events").update(row).eq("id", existingId)
@@ -58,6 +58,7 @@ async function writeEventRow(row, existingId) {
     const m = /Could not find the '(\w+)' column/.exec(res.error.message || "");
     if (m && m[1] in row && OPTIONAL_EVENT_COLS.includes(m[1])) {
       delete row[m[1]];
+      dropped.push(m[1]);
       continue;
     }
     throw res.error;
@@ -65,6 +66,7 @@ async function writeEventRow(row, existingId) {
   throw new Error("Could not save the event (unknown columns).");
 }
 
+// Resolves to the optional columns the database doesn't have yet (usually []).
 export async function saveEvent(payload, existingId) {
   const { reminders = [], ...row } = payload;
   // created_by is stamped once, on insert. Never send it on an update - an
@@ -72,8 +74,9 @@ export async function saveEvent(payload, existingId) {
   if (existingId) delete row.created_by;
   else if (!row.created_by) delete row.created_by;
   let eventId = existingId;
+  const dropped = [];
 
-  const res = await writeEventRow(row, existingId);
+  const res = await writeEventRow(row, existingId, dropped);
   if (!existingId) eventId = res.data.id;
 
   // Replace the reminder set wholesale - simplest correct approach.
@@ -84,7 +87,7 @@ export async function saveEvent(payload, existingId) {
     const ins = await supabase.from("event_reminders").insert(rows);
     if (ins.error) throw ins.error;
   }
-  return eventId;
+  return dropped;
 }
 
 export async function deleteEvent(id) {

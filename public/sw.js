@@ -1,6 +1,6 @@
 /* Group Calendar service worker: offline shell cache + Web Push handling. */
 
-const CACHE = "gc-shell-v21";
+const CACHE = "gc-shell-v22";
 const SHELL = [
   "./",
   "./index.html",
@@ -12,6 +12,10 @@ const SHELL = [
   "./lib/supabase.js",
   "./lib/tz.js",
   "./lib/recurrence.js",
+  "./lib/expand.js",
+  "./lib/access.js",
+  "./vendor/supabase-js.js",
+  "./vendor/rrule.js",
   "./lib/events.js",
   "./lib/auth.js",
   "./lib/push.js",
