@@ -33,6 +33,7 @@ const PATHS = {
   smile: '<circle cx="12" cy="12" r="8.500"/><path d="M8.500 14a4.200 4.200 0 0 0 7 0M9 9.500v.01M15 9.500v.01"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 20.500c.8-4 4-6 8-6s7.200 2 8 6"/>',
   people: '<circle cx="9" cy="8.500" r="3.500"/><path d="M2.500 19.500c.6-3.400 3-5 6.500-5s5.900 1.600 6.500 5M15.500 5.300a3.500 3.500 0 0 1 0 6.400M18 14.800c2 .6 3.200 2.200 3.500 4.700"/>',
+  devices: '<rect x="2.500" y="4.500" width="14" height="10.500" rx="2"/><path d="M5.500 19h7M9.500 15v4"/><rect x="15.500" y="9.500" width="6" height="10.500" rx="1.700"/>',
   lock: '<rect x="5" y="10.500" width="14" height="10" rx="2.500"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>',
   download: '<path d="M12 4v11M8 11.500l4 4 4-4M5 20h14"/>',
   tag: '<path d="M3.500 12.500v-8a1 1 0 0 1 1-1h8L21 12l-8.500 8.500-9-8Z"/><path d="M8 8v.01"/>',
@@ -247,10 +248,10 @@ export function confirmSheet({ title, body, confirm = "OK", cancel = "Cancel", d
 
 // -> Promise<string | null>; null means cancelled. An empty answer is only
 // possible with optional: true.
-export function askSheet({ title, body, label, value = "", placeholder = "", confirm = "Save", optional = false, maxLength = 200 }) {
+export function askSheet({ title, body, label, value = "", placeholder = "", confirm = "Save", optional = false, maxLength = 200, alt = null }) {
   return new Promise((resolve) => {
     const { dlg, wrap } = miniSheet(title, body);
-    let answer = null;
+    let answer = null, altPicked = false;
     const form = mk("form");
     const field = mk("label", "field");
     field.appendChild(mk("span", null, label || title));
@@ -275,13 +276,20 @@ export function askSheet({ title, body, label, value = "", placeholder = "", con
       closeSheet(dlg);
     };
     wrap.appendChild(form);
-    dlg.addEventListener("close", () => { dlg.remove(); resolve(answer); });
+    // alt: { label, onPick } is another way to answer. Its result is the answer.
+    if (alt) {
+      const b = mk("button", "btn btn--text btn--wide", alt.label);
+      b.type = "button";
+      b.onclick = () => { altPicked = true; closeSheet(dlg); };
+      wrap.appendChild(b);
+    }
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(altPicked ? alt.onPick() : answer); });
     openSheet(dlg);
     input.focus();
   });
 }
 
-// A short list of actions. items: [{ label, icon, danger, onPick }]
+// A short list of actions. items: [{ label, note, icon, danger, onPick }]
 export function actionSheet({ title, top, items }) {
   const { dlg, wrap } = miniSheet(title);
   if (top) wrap.appendChild(top(() => closeSheet(dlg)));
@@ -289,7 +297,9 @@ export function actionSheet({ title, top, items }) {
   for (const it of items) {
     const b = mk("button", "row" + (it.danger ? " row--danger" : ""));
     b.type = "button";
-    b.append(icon(it.icon, 20), mk("span", "row__label", it.label));
+    const label = mk("span", "row__label", it.label);
+    if (it.note) label.appendChild(mk("small", "", it.note));
+    b.append(icon(it.icon, 20), label);
     b.onclick = () => { closeSheet(dlg).then(it.onPick); };
     list.appendChild(b);
   }

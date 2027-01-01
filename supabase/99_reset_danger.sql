@@ -2,6 +2,8 @@
 -- Only use this if you want to start the schema over from scratch.
 
 select cron.unschedule(jobname) from cron.job where jobname in ('send-reminders', 'trim-cron-history');
+drop table if exists link_codes         cascade;
+drop table if exists linked_devices     cascade;
 drop table if exists reminder_secret    cascade;
 drop table if exists reminder_status    cascade;
 drop table if exists invite_failures    cascade;
@@ -24,6 +26,10 @@ drop table if exists event_reminders    cascade;
 drop table if exists events             cascade;
 drop table if exists categories         cascade;
 drop table if exists admins             cascade;
+drop function if exists link_device(text, boolean, text) cascade;
+drop function if exists merge_person(uuid, uuid) cascade;
+drop function if exists create_link_code(uuid) cascade;
+drop function if exists current_person() cascade;
 drop function if exists join_group(text) cascade;
 drop function if exists new_invite_code() cascade;
 drop function if exists has_group_access() cascade;

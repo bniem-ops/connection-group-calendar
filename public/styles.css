@@ -601,6 +601,7 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .welcome__text { color: var(--muted); font-size: 16px; margin: 10px 0 26px; }
 .welcome .field, .welcome .form-msg { width: 100%; }
 .welcome .btn--text { margin-top: 10px; }
+.welcome__hint { color: var(--muted); font-size: 14px; margin-top: 14px; }
 .field .codeinput { text-align: center; font-size: 22px; font-weight: 600; letter-spacing: 0.08em; min-height: 58px; text-transform: uppercase; }
 
 .sent { text-align: center; padding-top: 6px; }
@@ -612,6 +613,11 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .statuschip--bad { background: var(--danger-soft); color: var(--danger); }
 .invite { background: var(--card); border-radius: var(--r-m); box-shadow: var(--shadow); padding: 16px; text-align: center; }
 .invite__code { font-size: 25px; letter-spacing: 0.08em; overflow-wrap: anywhere; }
+.devcode { margin: 16px 0; }
+.devcode .invite__code { font-size: 32px; }
+.steps { margin: 0 0 14px; padding-left: 22px; list-style: decimal; }
+.steps li { padding: 3px 0; }
+.row__label small { display: block; color: var(--muted); font-size: 13px; }
 .invite__acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
 
 .category-list { display: flex; flex-direction: column; gap: 10px; }
