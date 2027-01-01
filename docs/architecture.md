@@ -75,6 +75,9 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 | `event_exceptions` | per-occurrence overrides | v1 writes `status='cancelled'` only; `modified` columns exist for a future "edit one occurrence" |
 | `push_subscriptions` | one row per opted-in device | `user_id` = anon auth uid; device manages only its own row |
 | `notification_log` | dedupe ledger for the sender | no client access at all |
+| `reading_plans`, `reading_plan_days` | any number of plans, one passage per day | a day's date is `starts_on + day_index - 1`; hiding a week after the end is client-side |
+| `reading_plan_members` | who joined which plan | you add/remove only yourself; admins can remove anyone |
+| `readings` | passages people logged | `plan_id` + `plan_day` count it toward a plan; `kind='reflection'` is a post about a whole plan and never counts as a day read |
 | `admins` | allowlisted emails | readable/writable only by admins |
 
 Times are stored as `timestamptz` (UTC instants). The app treats them as

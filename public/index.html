@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=24" />
+  <link rel="stylesheet" href="styles.css?v=25" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -133,7 +133,7 @@
         <div class="segwrap">
           <div class="seg" role="tablist" aria-label="Reading">
             <button id="rdsub-today" class="seg__tab" type="button" role="tab" aria-selected="true">Today</button>
-            <button id="rdsub-plan" class="seg__tab" type="button" role="tab" aria-selected="false">The plan</button>
+            <button id="rdsub-plan" class="seg__tab" type="button" role="tab" aria-selected="false">Plans</button>
           </div>
         </div>
 
@@ -314,6 +314,7 @@
         </div>
         <h3 class="sect">Manage</h3>
         <div class="rows">
+          <button id="btn-manage-plans" class="row" type="button"><span data-icon="book" data-size="20"></span><span class="row__label">Reading plans</span><span data-icon="right" data-size="18"></span></button>
           <button id="btn-manage-categories" class="row" type="button"><span data-icon="tag" data-size="20"></span><span class="row__label">Categories</span><span data-icon="right" data-size="18"></span></button>
           <button id="btn-sign-out" class="row row--danger" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label">Sign out</span></button>
         </div>
@@ -351,14 +352,60 @@
       <label class="field"><span>Passage</span>
         <input id="reading-ref" type="text" maxlength="200" required placeholder="John 3:16-21" autocomplete="off" />
       </label>
-      <label class="field"><span>Note <span class="field__opt">(optional)</span></span>
-        <textarea id="reading-note" rows="3" maxlength="2000" placeholder="A verse that stood out, a question, a takeaway&hellip;"></textarea>
+      <label class="field"><span><span id="reading-note-label">Note</span> <span class="field__opt">(optional)</span></span>
+        <textarea id="reading-note" rows="4" maxlength="2000" placeholder="A verse that stood out, a question, a takeaway&hellip;"></textarea>
       </label>
       <p id="reading-msg" class="form-msg" role="alert"></p>
       <button id="btn-reading-save" class="btn btn--primary btn--big btn--wide" type="submit">Save</button>
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=24"></script>
+  <!-- Share what you learned from a reading plan -->
+  <dialog id="dialog-learned" class="sheet" aria-labelledby="learned-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <div class="sheet__title sheet__title--left"><h2 id="learned-title">What did you learn?</h2><p id="learned-plan" class="muted"></p></div>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <form id="form-learned" class="sheet__body" novalidate>
+      <div id="learned-about-row" class="group group--field">
+        <label class="line"><span>About</span><select id="learned-about"></select></label>
+      </div>
+      <label class="field"><span>Share with the group</span>
+        <textarea id="learned-note" rows="6" maxlength="2000" placeholder="Something new, a verse that stuck, a question&hellip;"></textarea>
+      </label>
+      <p id="learned-msg" class="form-msg" role="alert"></p>
+      <button id="btn-learned-save" class="btn btn--primary btn--big btn--wide" type="submit">Post</button>
+    </form>
+  </dialog>
+
+  <!-- Add / edit a reading plan (admins) -->
+  <dialog id="dialog-plan" class="sheet sheet--full" aria-labelledby="plan-title">
+    <form id="form-plan" class="sheet__form" novalidate>
+      <div class="sheet__bar">
+        <button class="btn btn--text" type="button" data-close>Cancel</button>
+        <h2 id="plan-title" class="sheet__title">New plan</h2>
+        <button id="btn-plan-save" class="btn btn--primary" type="submit">Save</button>
+      </div>
+      <div class="sheet__body">
+        <p id="plan-msg" class="form-msg" role="alert"></p>
+        <input id="p-name" class="composer__title" type="text" maxlength="80" placeholder="Name this plan" aria-label="Plan name" autocomplete="off" />
+        <label class="field"><span>Short description <span class="field__opt">(optional)</span></span><input id="p-subtitle" type="text" maxlength="140" placeholder="A chapter a day" autocomplete="off" /></label>
+        <div class="group"><label class="line"><span>Starts</span><input id="p-start" type="date" required /></label></div>
+
+        <h3 class="sect">Daily readings</h3>
+        <div class="group">
+          <label class="line"><span>Book</span><select id="p-book"></select></label>
+          <label class="line"><span>Chapters a day</span><input id="p-per" type="number" inputmode="numeric" min="1" max="20" value="1" /></label>
+          <button id="btn-plan-fill" class="rd-more" type="button">Add this book</button>
+        </div>
+        <label class="field field--after"><span>One line for each day</span><textarea id="p-days" class="plandays" rows="10" placeholder="John 1&#10;John 2&#10;Psalm 23"></textarea></label>
+        <p id="plan-summary" class="muted" role="status"></p>
+        <button id="btn-plan-delete" class="btn btn--big btn--danger-quiet" type="button" hidden><span data-icon="trash" data-size="18"></span>Delete plan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js?v=25"></script>
 </body>
 </html>
