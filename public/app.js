@@ -18,9 +18,13 @@ import {
 import { monthGridDays, weekOf, addDays } from "./lib/calendar.js";
 import {
   fetchReadings, addReading, updateReading, deleteReading, subscribeReadings,
-  fetchActivePlan,
+  fetchPlans, joinPlan, leavePlan, savePlan, deletePlan,
   fetchReadingReactions, addReadingReaction, removeReadingReaction,
 } from "./lib/scripture.js";
+import {
+  planLength, planDate, planEnd, planLastShown, planStatus, planHidden, planDayOn,
+  parsePassages, bookPassages, BOOKS,
+} from "./lib/plans.js";
 import {
   fetchSignups, claimSignup, assignSignup, deleteSignup, subscribeSignups,
 } from "./lib/signup.js";
@@ -70,7 +74,9 @@ const state = {
   myUserId: null,
 
   readings: [],                     // scripture log rows
-  readingsByDate: new Map(),        // "YYYY-MM-DD" -> [row, ...]
+  readingLog: [],                   // readings minus whole-plan reflections
+  readingsByDate: new Map(),        // "YYYY-MM-DD" -> [row, ...] from readingLog
+  plans: [],                        // every reading plan: { ..., days, people: [user_id] }
   readingSub: null,                 // realtime unsubscribe fn
 
   signups: [],                      // all event_signups rows
@@ -96,10 +102,10 @@ const state = {
   reading: {
     sub: "today",            // "today" | "plan"
     date: null,              // which day the Today sub-tab shows; null = today
-    plan: null,              // active reading_plan + days, or null
-    planLoaded: false,
+    planId: null,            // plan open under Plans; null = the list
+    postsShown: 5,           // "What we're learning": posts drawn so far
+    justRead: null,          // plan id (or "log") to animate on the next render
     reax: [],                // [{reading_id, user_id, emoji}]
-    reaxLoaded: false,
     planExpanded: false,     // "The plan" day list: show all vs window
     whoExpanded: false,      // "who's reading": show all members
   },
@@ -213,7 +219,7 @@ async function loadData() {
 // Kept on the device so the app opens straight to the calendar, online or not,
 // while the fresh copy loads. Cleared when this person has no access.
 const CACHE_KEY = "gc.cache.v1";
-const CACHED = ["categories", "events", "rsvps", "readings", "signups"];
+const CACHED = ["categories", "events", "rsvps", "readings", "signups", "plans"];
 function saveCache() {
   try {
     const c = { uid: state.myUserId, members: [...state.members] };
@@ -242,14 +248,16 @@ function dropCache() {
 async function loadRsvpData() {
   if (!state.myUserId) return;
   try {
-    const [rsvps, members, readings, signups] = await Promise.all([
+    const [rsvps, members, readings, signups, plans] = await Promise.all([
       fetchRsvps(), fetchMembers(), fetchReadings().catch(() => state.readings),
       fetchSignups().catch(() => state.signups),
+      fetchPlans().catch(() => state.plans),
     ]);
     state.rsvps = rsvps;
     state.members = members;
     state.readings = readings;
     state.signups = signups;
+    state.plans = plans;
     recomputeRsvp();
     recomputeReadings();
     recomputeSignups();
@@ -290,8 +298,9 @@ function refreshSignupViews(eventId) {
 }
 
 function recomputeReadings() {
+  state.readingLog = state.readings.filter((r) => r.kind !== "reflection");
   const m = new Map();
-  for (const r of state.readings) {
+  for (const r of state.readingLog) {
     if (!m.has(r.reading_date)) m.set(r.reading_date, []);
     m.get(r.reading_date).push(r);
   }
@@ -629,10 +638,6 @@ function refreshReadingViews() {
 function enterReading() {
   if (!state.reading.date) state.reading.date = state.todayStr;
   if (!state.ready) { renderReading(); return; }
-  if (!state.reading.planLoaded) {
-    state.reading.planLoaded = true;
-    fetchActivePlan().then((p) => { state.reading.plan = p; renderReading(); }).catch(() => {});
-  }
   reloadReadingReax().then(() => { if (state.activeTab === "reading") renderReading(); });
   renderReading();
 }
@@ -646,61 +651,435 @@ function renderReading() {
   renderReadingToday(host);
 }
 
-function renderReadingPlan(host) {
-  $("#reading-daycount").textContent = "A plan for the group";
-  const plan = state.reading.plan;
-  if (!plan || !plan.days.length) {
-    host.appendChild(emptyState("book", "No plan right now", "When an admin sets one up, each day's reading will show here. You can still log anything you read under Today."));
-    return;
-  }
-  const total = plan.days.length;
-  const todayIdx = Math.max(1, Math.min(total, dayIndexForPlan(plan, state.todayStr) || 1));
+// ---------- reading plans ----------
+// Plans tab: a list of cards, then one plan. Plans hide a week after they end.
+const planById = (id) => state.plans.find((p) => p.id === id) || null;
+// Soonest start first; plans that are over go last.
+const visiblePlans = () => state.plans.filter((p) => !planHidden(p, state.todayStr))
+  .sort((a, b) => (planStatus(a, state.todayStr) === "ended") - (planStatus(b, state.todayStr) === "ended"));
+const inPlan = (p, uid = state.myUserId) => p.people.includes(uid);
+const shortDate = (d) => fmtDate(d, { month: "short", day: "numeric" });
+const nameOf = (uid) => state.members.get(uid) || "Someone";
 
-  const head = el("div", "hero");
-  head.appendChild(el("h2", "hero__ref", plan.name));
-  head.appendChild(el("p", "planhead__sub",
-    `Started ${fmtDate(plan.starts_on, { month: "short", day: "numeric" })}${plan.subtitle ? " · " + plan.subtitle : ""}`));
+// Day numbers this person has logged. Only days the plan still has.
+function planDaysRead(plan, uid = state.myUserId) {
+  const has = new Set(plan.days.map((d) => d.day_index));
+  const got = new Set();
+  for (const r of state.readingLog) if (r.plan_id === plan.id && r.user_id === uid && has.has(r.plan_day)) got.add(r.plan_day);
+  return got;
+}
+const planPosts = (plan) => state.readings
+  .filter((r) => r.plan_id === plan.id && r.note && r.note.trim())
+  .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+
+function planWhen(plan) {
+  const st = planStatus(plan, state.todayStr);
+  if (st === "upcoming") return `Starts ${fmtDate(plan.starts_on, { weekday: "short", month: "short", day: "numeric" })}`;
+  if (st === "ended") return `Ended ${shortDate(planEnd(plan))}`;
+  const today = planDayOn(plan, state.todayStr);
+  return today ? `Day ${today.day_index} of ${planLength(plan)}` : "Under way";
+}
+function planProgress(plan) {
+  const got = planDaysRead(plan).size;
+  const total = plan.days.length;
   const prog = el("div", "planprog");
   const track = el("div", "planprog__track");
   const fill = el("div", "planprog__fill");
-  fill.style.width = `${Math.round((todayIdx / total) * 100)}%`;
+  fill.style.width = `${Math.round((got / total) * 100)}%`;
   track.appendChild(fill);
-  prog.append(track, el("span", "planprog__label", `Day ${todayIdx} of ${total}`));
-  head.appendChild(prog);
+  prog.append(track, el("span", "planprog__label", got === total ? "All read" : `${got} of ${total} read`));
+  return prog;
+}
+function openPlan(id) {
+  Object.assign(state.reading, { sub: "plan", planId: id, planExpanded: false, whoExpanded: false, postsShown: 5 });
+  renderReading();
+  $("#reading-scroll").scrollTop = 0;
+}
+
+function renderReadingPlan(host) {
+  let plan = state.reading.planId ? planById(state.reading.planId) : null;
+  if (plan && planHidden(plan, state.todayStr) && !state.isAdmin) plan = null;
+  if (plan) return renderPlan(host, plan);
+  state.reading.planId = null;
+  renderPlanList(host);
+}
+
+function renderPlanList(host) {
+  const plans = visiblePlans();
+  const mine = plans.filter((p) => inPlan(p));
+  const open = plans.filter((p) => !inPlan(p));
+  $("#reading-daycount").textContent = plans.length ? plural(plans.length, "plan") + " right now" : "Read along together";
+  if (!state.loaded) { renderReadingSkeleton(host); return; }
+  if (!plans.length) {
+    host.appendChild(emptyState("book", "No plans right now", state.isAdmin
+      ? "Add one and the group can sign up to read along together."
+      : "When an admin adds one, you can sign up here. You can still log anything you read under Today."));
+  }
+  const section = (title, list) => {
+    if (!list.length) return;
+    host.appendChild(el("h3", "sect", title));
+    for (const p of list) host.appendChild(buildPlanCard(p));
+  };
+  section("Your plans", mine);
+  section(mine.length ? "More to join" : "Join a plan", open);
+  if (state.isAdmin) {
+    host.appendChild(btn("btn btn--big btn--wide plan-new", "New plan", () => openPlanEditor(null), "plus"));
+    const past = state.plans.filter((p) => planHidden(p, state.todayStr));
+    if (past.length) {
+      host.appendChild(sectRow("Hidden plans", el("span", null, "Only admins see these")));
+      const box = el("div", "rows");
+      for (const p of past) {
+        const row = btn("row", "", () => openPlan(p.id));
+        row.append(el("span", "row__label", p.name), el("span", "muted", p.days.length ? planWhen(p) : "No readings"), icon("right", 18));
+        box.appendChild(row);
+      }
+      host.appendChild(box);
+    }
+  }
+  if (plans.length) renderWhoIsReading(host);
+}
+
+function buildPlanCard(plan) {
+  const joined = inPlan(plan);
+  const card = el("div", "card plancard");
+  const open = btn("plancard__open", "", () => openPlan(plan.id));
+  open.append(el("span", "plancard__when", planWhen(plan)), el("span", "plancard__name", plan.name),
+    el("span", "plancard__sub", [plan.subtitle, `${plural(plan.days.length, "day")}, ${shortDate(plan.starts_on)} to ${shortDate(planEnd(plan))}`].filter(Boolean).join(" · ")));
+  if (joined) open.appendChild(planProgress(plan));
+  card.appendChild(open);
+  const foot = el("div", "plancard__foot");
+  const who = el("span", "plancard__who");
+  if (plan.people.length) who.append(avatarStack(plan.people.map((uid) => ({ uid, name: nameOf(uid) }))), plural(plan.people.length, "person", "people"));
+  else who.append("No one yet. Be the first.");
+  foot.appendChild(who);
+  if (!joined && planStatus(plan, state.todayStr) !== "ended") foot.appendChild(btn("btn btn--primary btn--small", "Join", () => setJoined(plan, true)));
+  card.appendChild(foot);
+  return card;
+}
+
+async function setJoined(plan, join) {
+  if (join ? !(await ensureMember())
+    : !(await confirmSheet({ title: `Leave ${plan.name}?`, body: "Your logged readings stay. You can join again any time.", confirm: "Leave" }))) return;
+  applyPlanMember(plan.id, state.myUserId, join);
+  if (join) haptic(12);
+  renderReading();
+  try {
+    if (join) await joinPlan(state.myUserId, plan.id); else await leavePlan(state.myUserId, plan.id);
+    saveCache();
+    toast(join ? `You're in. ${planStatus(plan, state.todayStr) === "upcoming" ? planWhen(plan) + "." : "Its readings now show under Today."}` : "You left the plan", { kind: "ok" });
+  } catch (e) {
+    applyPlanMember(plan.id, state.myUserId, !join);
+    renderReading();
+    oops(e);
+  }
+}
+// Looks the plan up again: a refresh may have replaced the object meanwhile.
+function applyPlanMember(planId, uid, isIn) {
+  const p = planById(planId);
+  if (!p) return;
+  p.people = p.people.filter((x) => x !== uid);
+  if (isIn) p.people.push(uid);
+}
+
+function renderPlan(host, plan) {
+  const today = state.todayStr;
+  const status = planStatus(plan, today);
+  const joined = inPlan(plan);
+  const mine = planDaysRead(plan);
+  const total = planLength(plan);
+  $("#reading-daycount").textContent = plan.people.length ? `${plural(plan.people.length, "person", "people")} in this plan` : "No one has joined yet";
+
+  const bar = el("div", "rd-back");
+  bar.appendChild(btn("linkbtn linkbtn--back", "All plans", () => { state.reading.planId = null; renderReading(); $("#reading-scroll").scrollTop = 0; }, "left"));
+  if (state.isAdmin) bar.appendChild(btn("linkbtn", "Edit plan", () => openPlanEditor(plan)));
+  host.appendChild(bar);
+
+  const todays = planDayOn(plan, today);
+  const head = el("div", "hero" + (state.reading.justRead === plan.id ? " just-read" : ""));
+  state.reading.justRead = null;
+  head.append(el("p", "hero__over", planWhen(plan)), el("h2", "hero__ref", plan.name));
+  if (plan.subtitle) head.appendChild(el("p", "hero__name", plan.subtitle));
+  if (joined && plan.days.length) head.appendChild(planProgress(plan));
+  if (!joined) {
+    if (status !== "ended") head.appendChild(btn("btn btn--primary btn--big btn--wide", "Join this plan", () => setJoined(plan, true)));
+  } else if (todays) {
+    if (mine.has(todays.day_index)) {
+      const done = el("p", "hero__done");
+      done.append(icon("check", 18), `You've read today's: ${todays.reference}`);
+      head.appendChild(done);
+    } else head.appendChild(btn("btn btn--primary btn--big btn--wide", `Log ${todays.reference}`, () => openReadingDialog(today, null, todays.reference, { plan, day: todays.day_index })));
+  }
+  if (status === "ended" && !planHidden(plan, today)) head.appendChild(el("p", "planhead__sub", `This plan stays here through ${shortDate(planLastShown(plan))}.`));
   host.appendChild(head);
 
-  const myDays = new Set();
-  for (const r of state.readings) if (r.user_id === state.myUserId) myDays.add(r.reading_date);
+  // What people learned: the reason to open a plan after you've read.
+  const posts = planPosts(plan);
+  host.appendChild(el("h3", "sect", "What we're learning"));
+  if (joined) host.appendChild(btn("btn btn--big btn--wide plan-share", "Share what you learned", () => openLearned(plan), "edit"));
+  if (!posts.length) host.appendChild(el("p", "card rd-empty", joined ? "Nothing shared yet. Yours could be the first." : "Nothing shared yet. Join to post what you learn."));
+  for (const r of posts.slice(0, state.reading.postsShown)) host.appendChild(buildLearnedCard(r, plan));
+  if (posts.length > state.reading.postsShown) {
+    host.appendChild(btn("rd-more", "Show more", () => { state.reading.postsShown += 10; renderReading(); }));
+  }
 
+  if (!plan.days.length) return;
   host.appendChild(el("h3", "sect", "Day by day"));
-  const from = state.reading.planExpanded ? 1 : Math.max(1, todayIdx - 2);
-  const to = state.reading.planExpanded ? total : Math.min(total, todayIdx + 3);
+  // A window around today, or around the start or end when it isn't running.
+  const at = status === "upcoming" ? 0 : status === "ended" ? plan.days.length - 1
+    : Math.max(0, plan.days.findIndex((d) => planDate(plan, d.day_index) >= today));
+  const from = state.reading.planExpanded ? 0 : Math.max(0, Math.min(at - 2, plan.days.length - 6));
+  const shown = state.reading.planExpanded ? plan.days : plan.days.slice(from, from + 6);
   const days = el("div", "group");
-  for (let i = from; i <= to; i++) {
-    const dstr = addDays(plan.starts_on, i - 1);
-    const isToday = dstr === state.todayStr;
-    const rw = btn("planday" + (isToday ? " planday--today" : "") + (dstr < state.todayStr ? " planday--past" : ""), "",
-      () => { state.reading.sub = "today"; state.reading.date = dstr; renderReading(); });
-    rw.appendChild(el("span", "planday__num", String(i)));
-    const mid = el("span", "planday__mid", plan.days[i - 1].reference);
-    const readers = new Set((state.readingsByDate.get(dstr) || []).map((x) => x.user_id));
-    mid.appendChild(el("small", null, isToday
-      ? `Today · ${readers.size} of ${state.members.size || "—"} have read`
-      : fmtDate(dstr, { weekday: "short", month: "short", day: "numeric" })));
+  for (const d of shown) {
+    const dstr = planDate(plan, d.day_index);
+    const read = mine.has(d.day_index);
+    const rw = btn("planday" + (dstr === today ? " planday--today" : "") + (dstr < today ? " planday--past" : ""), "", () => tapPlanDay(plan, d, read));
+    rw.disabled = !joined;
+    rw.appendChild(el("span", "planday__num", String(d.day_index)));
+    const mid = el("span", "planday__mid", d.reference);
+    mid.appendChild(el("small", null, (dstr === today ? "Today" : fmtDate(dstr, { weekday: "short", month: "short", day: "numeric" }))));
     rw.appendChild(mid);
-    if (myDays.has(dstr)) { const c = icon("check", 20); c.classList.add("planday__check"); rw.appendChild(c); }
+    if (read) { const c = icon("check", 20); c.classList.add("planday__check"); rw.appendChild(c); rw.setAttribute("aria-label", `Day ${d.day_index}, ${d.reference}, read`); }
     days.appendChild(rw);
   }
-  if (!state.reading.planExpanded && total > to - from + 1) {
+  if (shown.length < plan.days.length) {
     days.appendChild(btn("rd-more", `See all ${total} days`, () => { state.reading.planExpanded = true; renderReading(); }));
   }
   host.appendChild(days);
 
+  if (plan.people.length) {
+    host.appendChild(el("h3", "sect", "Who's in"));
+    const people = plan.people.map((uid) => ({ uid, name: nameOf(uid), n: planDaysRead(plan, uid).size }))
+      .sort((a, b) => (b.uid === state.myUserId) - (a.uid === state.myUserId) || a.name.localeCompare(b.name));
+    const list = state.reading.whoExpanded ? people : people.slice(0, 6);
+    const who = el("div", "group");
+    for (const m of list) {
+      const rw = el("div", "rdwho");
+      const mid = el("div", "rdwho__mid");
+      const top = el("div", "rdwho__top");
+      top.append(el("span", null, m.uid === state.myUserId ? "You" : m.name), el("span", "rdwho__stat", `${m.n} of ${plan.days.length} read`));
+      mid.appendChild(top);
+      rw.append(avatar(m.name, m.uid), mid);
+      who.appendChild(rw);
+    }
+    if (list.length < people.length) who.appendChild(btn("rd-more", `Show ${people.length - list.length} more`, () => { state.reading.whoExpanded = true; renderReading(); }));
+    host.appendChild(who);
+  }
+  if (joined) host.appendChild(btn("rd-more plan-leave", "Leave this plan", () => setJoined(plan, false)));
+}
+
+function tapPlanDay(plan, d, read) {
+  const log = () => openReadingDialog(state.todayStr, null, d.reference, { plan, day: d.day_index });
+  if (!read) return log();
+  actionSheet({
+    title: d.reference,
+    items: [
+      { label: "Share what you learned", icon: "edit", onPick: () => openLearned(plan, d.day_index) },
+      { label: "Mark as not read", icon: "close", onPick: () => unreadPlanDay(plan, d) },
+    ],
+  });
+}
+async function unreadPlanDay(plan, d) {
+  const rows = state.readings.filter((r) => r.plan_id === plan.id && r.plan_day === d.day_index && r.user_id === state.myUserId);
+  if (rows.some((r) => String(r.id).startsWith("temp-"))) return;
+  if (rows.some((r) => r.note) && !(await confirmSheet({ title: "Mark as not read?", body: "What you shared for this day will be removed too.", confirm: "Remove", danger: true }))) return;
+  for (const r of rows) applyReadingLocal(r, true);
+  refreshReadingViews();
+  try { await Promise.all(rows.map((r) => deleteReading(r.id))); saveCache(); }
+  catch (e) { await loadRsvpData(); refreshReadingViews(); oops(e); }
+}
+
+// One thing somebody learned, in a plan's feed.
+function buildLearnedCard(r, plan) {
+  const mine = r.user_id === state.myUserId;
+  const saved = !String(r.id).startsWith("temp-");
+  const name = r.display_name || nameOf(r.user_id);
+  const row = el("div", "card rdcard");
+  const top = el("div", "rdcard__top");
+  const when = new Date(r.created_at);
+  const day = ymd(when);
+  top.append(avatar(name, r.user_id, "s"), mine ? "You" : name,
+    el("span", "rdcard__time", !saved ? "Saving" : day === state.todayStr ? formatTime(when) : readDayLabel(day)));
+  if (mine && saved) top.appendChild(iconBtn("edit", "Edit or remove", () => actionSheet({
+    title: "Your post",
+    items: [
+      { label: "Edit", icon: "edit", onPick: () => openLearned(plan, null, r) },
+      { label: "Remove", icon: "trash", danger: true, onPick: () => removeLearned(r) },
+    ],
+  }), 19));
+  row.append(top, el("p", "rdcard__about", r.kind === "reflection" ? "On the whole plan" : `Day ${r.plan_day} · ${r.reference}`),
+    el("p", "rdcard__note", r.note));
+  if (saved && !mine) row.appendChild(buildReadingReaxRow(r.id));
+  else if (saved && readingReaxFor(r.id).length) row.appendChild(reaxRow(readingReaxFor(r.id), (e) => toggleReadingReax(r.id, e), false));
+  return row;
+}
+async function removeLearned(r) {
+  const isDay = r.kind !== "reflection";
+  if (!(await confirmSheet({ title: "Remove this post?", body: isDay ? `${r.reference} stays marked as read.` : "It will be gone for everyone.", confirm: "Remove", danger: true }))) return;
+  const snap = { ...r };
+  applyReadingLocal(isDay ? { id: r.id, note: null } : r, !isDay);
+  refreshReadingViews();
+  try {
+    if (isDay) await updateReading(r.id, { note: null }); else await deleteReading(r.id);
+    saveCache();
+    toast("Post removed");
+  } catch (e) { applyReadingLocal(snap); refreshReadingViews(); oops(e); }
+}
+
+// Ask before closing a form sheet would throw away typing.
+function guardSheet(dlg, form) {
+  const values = () => JSON.stringify([...form.elements].map((i) => i.value));
+  const before = values();
+  dlg._onRequestClose = async () => {
+    if (values() !== before && !(await confirmSheet({ title: "Discard what you wrote?", confirm: "Discard", cancel: "Keep writing", danger: true }))) return;
+    closeSheet(dlg);
+  };
+}
+
+// ---- share what you learned ----
+let learnedCtx = null;
+// day: preselected day number. existing: a post to edit.
+function openLearned(plan, day, existing) {
+  learnedCtx = { planId: plan.id, existing: existing || null };
+  const read = planDaysRead(plan);
+  const sel = $("#learned-about");
+  sel.innerHTML = "";
+  sel.add(new Option("The whole plan", ""));
+  for (const d of plan.days) {
+    if (planDate(plan, d.day_index) <= state.todayStr || read.has(d.day_index)) sel.add(new Option(`Day ${d.day_index}: ${d.reference}`, d.day_index));
+  }
+  // Most likely the last thing they read.
+  sel.value = String(day || (read.size ? Math.max(...read) : ""));
+  $("#learned-about-row").hidden = !!existing;
+  $("#learned-title").textContent = existing ? "Edit your post" : "What did you learn?";
+  $("#learned-plan").textContent = existing && existing.kind !== "reflection" ? `${plan.name} · ${existing.reference}` : plan.name;
+  $("#learned-note").value = existing ? existing.note : "";
+  $("#learned-msg").textContent = "";
+  $("#btn-learned-save").textContent = existing ? "Save" : "Post";
+  guardSheet($("#dialog-learned"), $("#form-learned"));
+  openSheet($("#dialog-learned"));
+  $("#learned-note").focus();
+}
+// The sheet stays open until the post is saved, so a dropped connection never
+// costs someone what they wrote.
+async function saveLearned() {
+  const { planId, existing } = learnedCtx || {};
+  const plan = planById(planId);
+  const note = $("#learned-note").value.trim();
+  const msg = $("#learned-msg");
+  msg.textContent = "";
+  if (!plan) { msg.textContent = "This plan was removed."; return; }
+  if (!note) { msg.textContent = "Write a line or two first."; $("#learned-note").focus(); return; }
+  if (!(await ensureMember())) { msg.textContent = "Add your name first so the group knows who shared it."; return; }
+  const day = Number($("#learned-about").value) || null;
+  const save = $("#btn-learned-save");
+  save.disabled = true;
+  try {
+    // A day already logged without a note gets this as its note, rather than
+    // showing up twice in the log.
+    const bare = day && state.readings.find((r) => r.user_id === state.myUserId && r.plan_id === planId && r.plan_day === day && !r.note && !String(r.id).startsWith("temp-"));
+    const target = existing || bare;
+    if (target) {
+      await updateReading(target.id, { note });
+      applyReadingLocal({ id: target.id, note });
+    } else {
+      const d = day && plan.days.find((x) => x.day_index === day);
+      const row = await addReading({
+        user_id: state.myUserId, reading_date: state.todayStr, note, plan_id: planId,
+        ...(d ? { reference: d.reference, plan_day: day } : { reference: plan.name, kind: "reflection" }),
+      });
+      applyReadingLocal({ ...row, display_name: nameOf(state.myUserId) });
+    }
+    saveCache();
+    await closeSheet($("#dialog-learned"));
+    refreshReadingViews();
+    haptic(12);
+    toast(existing ? "Post updated" : "Shared with the group", { kind: "ok" });
+  } catch (e) { msg.textContent = friendly(e); }
+  finally { save.disabled = false; }
+}
+
+// ---- add / edit a plan (admins) ----
+let planCtx = null;
+function openPlanEditor(plan) {
+  const text = plan ? plan.days.map((d) => d.reference).join("\n") : "";
+  planCtx = { id: plan ? plan.id : null, text, hasLogs: !!plan && state.readingLog.some((r) => r.plan_id === plan.id) };
+  $("#plan-title").textContent = plan ? "Edit plan" : "New plan";
+  $("#p-name").value = plan ? plan.name : "";
+  $("#p-subtitle").value = (plan && plan.subtitle) || "";
+  $("#p-start").value = plan ? plan.starts_on : state.todayStr;
+  $("#p-days").value = text;
+  $("#plan-msg").textContent = "";
+  $("#btn-plan-delete").hidden = !plan;
+  const sel = $("#p-book");
+  if (!sel.options.length) for (const [b, n] of BOOKS) sel.add(new Option(`${b} (${n})`, b));
+  if (!plan) sel.value = "John";
+  refreshPlanSummary();
+  guardSheet($("#dialog-plan"), $("#form-plan"));
+  openSheet($("#dialog-plan"));
+  if (!plan) $("#p-name").focus();
+}
+function refreshPlanSummary() {
+  const n = parsePassages($("#p-days").value).length;
+  const start = $("#p-start").value;
+  const parts = [n && start ? `${plural(n, "day")}. Ends ${fmtDate(addDays(start, n - 1), { weekday: "short", month: "short", day: "numeric" })}, then hides a week later.` : ""];
+  if (planCtx && planCtx.hasLogs) parts.push("People have already logged days here. Check marks go by day number, so add new lines at the end.");
+  $("#plan-summary").textContent = parts.filter(Boolean).join(" ");
+}
+function fillPlanFromBook() {
+  const box = $("#p-days");
+  const lines = bookPassages($("#p-book").value, Number($("#p-per").value));
+  box.value = [box.value.trim(), lines.join("\n")].filter(Boolean).join("\n");
+  if (!$("#p-name").value.trim()) $("#p-name").value = $("#p-book").value;
+  refreshPlanSummary();
+  box.scrollTop = box.scrollHeight;
+}
+async function savePlanFromEditor() {
+  const msg = $("#plan-msg");
+  const fail = (t, at) => { msg.textContent = t; $("#dialog-plan .sheet__body").scrollTop = 0; if (at) $(at).focus(); };
+  msg.textContent = "";
+  const name = $("#p-name").value.trim();
+  const starts_on = $("#p-start").value;
+  const text = $("#p-days").value;
+  const passages = parsePassages(text);
+  if (!name) return fail("Give the plan a name.", "#p-name");
+  if (!starts_on) return fail("Pick a start date.", "#p-start");
+  if (!passages.length) return fail("Add at least one day's reading.");
+  if (passages.some((p) => p.length > 200)) return fail("One of the readings is too long. Keep each line under 200 characters.");
+  const save = $("#btn-plan-save");
+  save.disabled = true;
+  try {
+    const id = await savePlan(planCtx.id, { name, subtitle: $("#p-subtitle").value.trim() || null, starts_on }, text === planCtx.text ? null : passages);
+    await loadRsvpData();
+    saveCache();
+    await closeSheet($("#dialog-plan"));
+    if (state.activeTab !== "reading") setTab("reading");
+    openPlan(id);
+    toast(planCtx.id ? "Plan saved" : "Plan added. The group can sign up now.", { kind: "ok" });
+  } catch (e) { fail(friendly(e)); }
+  finally { save.disabled = false; }
+}
+async function deletePlanFromEditor() {
+  const { id } = planCtx;
+  if (!(await confirmSheet({ title: "Delete this plan?", body: "Its sign-ups and posts about the whole plan go too. Daily readings people logged stay in their log. This can't be undone.", confirm: "Delete", danger: true }))) return;
+  try {
+    await deletePlan(id);
+    state.reading.planId = null;
+    await loadRsvpData();
+    saveCache();
+    await closeSheet($("#dialog-plan"));
+    renderReading();
+    toast("Plan deleted");
+  } catch (e) { $("#plan-msg").textContent = friendly(e); $("#dialog-plan .sheet__body").scrollTop = 0; }
+}
+
+// Everyone's last two weeks, whatever they're reading.
+function renderWhoIsReading(host) {
   host.appendChild(sectRow("Who's reading", el("span", null, "Last 14 days")));
   const last14 = [];
   for (let k = 13; k >= 0; k--) last14.push(addDays(state.todayStr, -k));
   const byUser = new Map();
-  for (const r of state.readings) {
+  for (const r of state.readingLog) {
     if (!byUser.has(r.user_id)) byUser.set(r.user_id, new Set());
     byUser.get(r.user_id).add(r.reading_date);
   }
@@ -733,6 +1112,9 @@ function renderReadingPlan(host) {
   }
   host.appendChild(who);
 }
+function renderReadingSkeleton(host) {
+  for (const h of [150, 92, 120]) { const s = el("div", "skel"); s.style.height = h + "px"; s.style.marginBottom = "14px"; host.appendChild(s); }
+}
 function sectRow(title, right) {
   const r = el("div", "sectrow");
   r.appendChild(el("h3", "sect", title));
@@ -752,10 +1134,6 @@ function readDayLabel(dstr) {
     timeZone: GROUP_TIMEZONE, weekday: "short", month: "short", day: "numeric",
   }).format(fieldsToInstant(dstr, "12:00"));
 }
-function dayIndexForPlan(plan, dstr) {
-  const diff = Math.round((Date.parse(dstr) - Date.parse(plan.starts_on)) / 86400000);
-  return diff >= 0 ? diff + 1 : null;
-}
 function listPhrase(arr) {
   if (arr.length <= 1) return arr.join("");
   if (arr.length === 2) return arr.join(" & ");
@@ -763,7 +1141,7 @@ function listPhrase(arr) {
 }
 function myLastReading() {
   let best = null;
-  for (const r of state.readings) {
+  for (const r of state.readingLog) {
     if (r.user_id !== state.myUserId) continue;
     if (!best || (r.created_at || "") > (best.created_at || "")) best = r;
   }
@@ -774,7 +1152,7 @@ function myLastReading() {
 // doesn't break the streak until midnight.
 function readingStreak(userId) {
   const days = new Set();
-  for (const r of state.readings) if (r.user_id === userId) days.add(r.reading_date);
+  for (const r of state.readingLog) if (r.user_id === userId) days.add(r.reading_date);
   let cursor = state.todayStr;
   if (!days.has(cursor)) cursor = addDays(cursor, -1);
   let n = 0;
@@ -797,8 +1175,7 @@ function readingReaxFor(id) {
   }));
 }
 async function reloadReadingReax() {
-  const ids = state.readings.map((r) => r.id).filter((x) => !String(x).startsWith("temp-"));
-  try { state.reading.reax = await fetchReadingReactions(ids); } catch { /* ignore */ }
+  try { state.reading.reax = await fetchReadingReactions(); } catch { /* ignore */ }
 }
 async function toggleReadingReax(id, emoji) {
   if (!(await ensureMember())) return;
@@ -854,7 +1231,7 @@ function renderReadingToday(host) {
     ? `${readers.size} of ${total || "—"} read ${isToday ? "today" : "that day"}` : " ";
 
   if (!state.loaded) {
-    for (const h of [150, 92, 120]) { const s = el("div", "skel"); s.style.height = h + "px"; s.style.marginBottom = "14px"; host.appendChild(s); }
+    renderReadingSkeleton(host);
     return;
   }
   if (!isToday) {
@@ -864,31 +1241,37 @@ function renderReadingToday(host) {
     host.appendChild(bar);
   }
 
-  // The day's reading, and the one thing to do about it.
-  const plan = state.reading.plan;
-  const idx = plan && plan.days.length ? dayIndexForPlan(plan, date) : null;
-  const ref = idx && idx <= plan.days.length ? plan.days[idx - 1].reference : null;
-  const hero = el("div", "hero" + (state.reading.justRead ? " just-read" : ""));
-  state.reading.justRead = false;
-  if (ref) {
-    hero.append(el("p", "hero__over", `Day ${idx} of ${plan.days.length}`), el("h2", "hero__ref", ref), el("p", "hero__name", plan.name));
-  } else {
+  // The day's reading from each plan you're in, and the one thing to do about it.
+  const plans = visiblePlans();
+  const todays = plans.filter((p) => inPlan(p)).map((plan) => ({ plan, d: planDayOn(plan, date) })).filter((x) => x.d);
+  for (const { plan, d } of todays) host.appendChild(buildPlanHero(plan, d, date));
+  if (!todays.length) {
+    const hero = el("div", "hero" + (state.reading.justRead ? " just-read" : ""));
     hero.append(el("h2", "hero__ref", isToday ? "What did you read today?" : "What did you read?"),
       el("p", "hero__name", "Anything counts. Add a passage and a thought if you have one."));
+    if (mine.length) {
+      const done = el("p", "hero__done");
+      done.append(icon("check", 18), isToday ? "You've logged today" : "You logged this day");
+      hero.appendChild(done);
+    } else if (!future) {
+      hero.appendChild(btn("btn btn--primary btn--big btn--wide", "Log your reading", () => openReadingDialog(date, null)));
+    }
+    host.appendChild(hero);
+  } else if (!mine.length && !future) {
+    host.appendChild(btn("rd-more", "Read something else? Log it", () => openReadingDialog(date, null)));
   }
-  if (mine.length) {
-    const done = el("p", "hero__done");
-    done.append(icon("check", 18), isToday ? "You've logged today" : "You logged this day");
-    hero.appendChild(done);
-  } else if (!future) {
-    hero.appendChild(btn("btn btn--primary btn--big btn--wide", "Log your reading", () => openReadingDialog(date, null, ref)));
+  state.reading.justRead = null;
+  const joinable = plans.filter((p) => !inPlan(p) && planStatus(p, state.todayStr) !== "ended");
+  if (isToday && joinable.length) {
+    const n = btn("nudge", "", () => { if (joinable.length === 1) openPlan(joinable[0].id); else { state.reading.sub = "plan"; state.reading.planId = null; renderReading(); $("#reading-scroll").scrollTop = 0; } });
+    n.append(icon("people", 19), el("span", "nudge__mid", joinable.length === 1 ? `Join a reading plan: ${joinable[0].name}` : `${joinable.length} reading plans you can join`), icon("right", 18));
+    host.appendChild(n);
   }
-  host.appendChild(hero);
 
   // your week: seven marks + streak
   const wk = weekOf(state.todayStr);
   const myWeek = new Set();
-  for (const r of state.readings) if (r.user_id === state.myUserId) myWeek.add(r.reading_date);
+  for (const r of state.readingLog) if (r.user_id === state.myUserId) myWeek.add(r.reading_date);
   const streak = readingStreak(state.myUserId);
   host.appendChild(sectRow("Your week", streak > 1 ? el("span", "streak", `${streak}-day streak`) : null));
   const strip = el("div", "card rdweek");
@@ -926,6 +1309,23 @@ function renderReadingToday(host) {
       el("span", null, `${listPhrase(noNote.map((r) => `${r.display_name || state.members.get(r.user_id) || "Someone"} (${r.reference})`))} read too`));
     host.appendChild(also);
   }
+}
+function buildPlanHero(plan, d, date) {
+  const read = planDaysRead(plan).has(d.day_index);
+  const hero = el("div", "hero" + (state.reading.justRead === plan.id ? " just-read" : ""));
+  const name = btn("hero__plan", "", () => openPlan(plan.id));
+  name.append(el("span", null, `${plan.name} · Day ${d.day_index} of ${planLength(plan)}`), icon("right", 16));
+  hero.append(name, el("h2", "hero__ref", d.reference));
+  if (read) {
+    const done = el("div", "hero__done");
+    done.append(icon("check", 18), el("span", null, "Read"));
+    const shared = state.readings.some((r) => r.user_id === state.myUserId && r.plan_id === plan.id && r.plan_day === d.day_index && r.note);
+    done.appendChild(btn("btn btn--small", shared ? "See posts" : "Share what you learned", () => (shared ? openPlan(plan.id) : openLearned(plan, d.day_index))));
+    hero.appendChild(done);
+  } else if (date <= state.todayStr) {
+    hero.appendChild(btn("btn btn--primary btn--big btn--wide", "Log this reading", () => openReadingDialog(date, null, d.reference, { plan, day: d.day_index })));
+  }
+  return hero;
 }
 function avatarStack(people, max = 4) {
   const s = el("span", "stack");
@@ -975,18 +1375,29 @@ async function removeReadingRow(r) {
 }
 
 // existing: a reading row to edit, or null to add. prefillRef seeds the passage.
+// forPlan: { plan, day } when logging a day of a reading plan.
 let readingCtx = null;
-function openReadingDialog(dateStr, existing, prefillRef) {
-  readingCtx = { date: dateStr, id: existing ? existing.id : null };
-  $("#reading-day").textContent = fmtDate(dateStr, { weekday: "long", month: "long", day: "numeric" });
+function openReadingDialog(dateStr, existing, prefillRef, forPlan) {
+  readingCtx = { date: dateStr, id: existing ? existing.id : null, forPlan: forPlan || null };
+  $("#reading-day").textContent = forPlan ? `${forPlan.plan.name} · Day ${forPlan.day}`
+    : fmtDate(dateStr, { weekday: "long", month: "long", day: "numeric" });
+  $("#reading-note-label").textContent = forPlan || (existing && existing.plan_id) ? "What did you learn?" : "Note";
   $("#reading-ref").value = existing ? existing.reference : (prefillRef || "");
   $("#reading-note").value = existing && existing.note ? existing.note : "";
   $("#reading-title").textContent = existing ? "Edit reading" : "What did you read?";
   $("#reading-msg").textContent = "";
-  renderReadingChips(existing ? null : dateStr, prefillRef);
+  renderReadingChips(existing || forPlan ? null : dateStr, prefillRef);
   openSheet($("#dialog-reading"));
   // With the passage filled in, leave the keyboard down: Save is one tap away.
   if (!$("#reading-ref").value) $("#reading-ref").focus();
+}
+
+// Your plans' passages for a date that you haven't logged yet.
+function unreadPlanDays(dateStr) {
+  return visiblePlans().filter((p) => inPlan(p)).map((plan) => {
+    const d = planDayOn(plan, dateStr);
+    return d && !planDaysRead(plan).has(d.day_index) ? { plan, day: d.day_index, ref: d.reference } : null;
+  }).filter(Boolean);
 }
 
 function renderReadingChips(dateStr, prefilled) {
@@ -994,14 +1405,7 @@ function renderReadingChips(dateStr, prefilled) {
   host.innerHTML = "";
   if (!dateStr) { host.hidden = true; return; }
   const chips = [];
-  const plan = state.reading.plan;
-  if (plan && plan.days.length) {
-    const idx = dayIndexForPlan(plan, dateStr);
-    if (idx && idx <= plan.days.length) {
-      const ref = plan.days[idx - 1].reference;
-      chips.push({ label: `The plan: ${ref}`, ref, plan: true });
-    }
-  }
+  for (const { plan, day, ref } of unreadPlanDays(dateStr)) chips.push({ label: `${plan.name}: ${ref}`, ref, plan: true });
   const last = myLastReading();
   if (last && last.reference) chips.push({ label: `Last time: ${last.reference}`, ref: last.reference });
   chips.push({ label: "A psalm", ref: "Psalm " });
@@ -1024,6 +1428,9 @@ async function saveReadingFromDialog() {
   if (!(await ensureMember())) { $("#reading-msg").textContent = "Add your name first so the group knows who read it."; return; }
 
   const { date, id } = readingCtx;
+  // Typing a plan's passage by hand counts for the plan too.
+  const same = unreadPlanDays(date).find((x) => x.ref.toLowerCase() === reference.toLowerCase());
+  const forPlan = readingCtx.forPlan || (!id && same) || null;
   closeSheet($("#dialog-reading"));
   try {
     if (id) {
@@ -1032,15 +1439,17 @@ async function saveReadingFromDialog() {
       await updateReading(id, { reference, note: note || null });
       toast("Reading updated", { kind: "ok" });
     } else {
+      const row = { user_id: state.myUserId, reading_date: date, reference, note: note || null };
+      if (forPlan) { row.plan_id = forPlan.plan.id; row.plan_day = forPlan.day; }
       const optimistic = {
-        id: `temp-${Date.now()}`, user_id: state.myUserId, reading_date: date,
-        reference, note: note || null, display_name: state.members.get(state.myUserId) || "You",
+        ...row, id: `temp-${Date.now()}`, created_at: new Date().toISOString(),
+        display_name: state.members.get(state.myUserId) || "You",
       };
       applyReadingLocal(optimistic);
-      state.reading.justRead = true;
+      state.reading.justRead = forPlan ? forPlan.plan.id : "log";
       refreshReadingViews();
       haptic(12);
-      const saved = await addReading(state.myUserId, date, reference, note);
+      const saved = await addReading(row);
       applyReadingLocal({ id: optimistic.id }, true);
       applyReadingLocal({ ...saved, display_name: state.members.get(state.myUserId) || null });
       refreshReadingViews();
@@ -1049,9 +1458,15 @@ async function saveReadingFromDialog() {
     }
     saveCache();
   } catch (e) {
+    // Put the sheet back with what they wrote, ready to try again.
+    state.readings = state.readings.filter((r) => !String(r.id).startsWith("temp-"));
+    recomputeReadings();
     await loadRsvpData();
     refreshReadingViews();
-    oops(e);
+    openReadingDialog(date, id ? state.readings.find((r) => r.id === id) : null, reference, forPlan);
+    $("#reading-ref").value = reference;
+    $("#reading-note").value = note;
+    $("#reading-msg").textContent = friendly(e);
   }
 }
 
@@ -2304,7 +2719,7 @@ async function refreshAuthUI() {
   $("#auth-signed-out").hidden = signedIn || state.linkSent;
   $("#auth-sent").hidden = signedIn || !state.linkSent;
   $("#auth-signed-in").hidden = !signedIn;
-  $("#btn-manage-categories").hidden = !state.isAdmin;
+  $("#btn-manage-categories").hidden = $("#btn-manage-plans").hidden = !state.isAdmin;
   if (signedIn) {
     $("#auth-who").textContent = s.user.email;
     $("#auth-admin-note").textContent = state.isAdmin ? "" : "This email isn't on the admin list, so you can only change your own events.";
@@ -2633,7 +3048,7 @@ function wireControls() {
   $("#btn-reading").onclick = () => setTab(state.activeTab === "reading" ? "calendar" : "reading");
   $("#reading-close").onclick = () => setTab("calendar");
   $("#rdsub-today").onclick = () => { state.reading.sub = "today"; renderReading(); $("#reading-scroll").scrollTop = 0; };
-  $("#rdsub-plan").onclick = () => { state.reading.sub = "plan"; renderReading(); $("#reading-scroll").scrollTop = 0; };
+  $("#rdsub-plan").onclick = () => { state.reading.sub = "plan"; state.reading.planId = null; renderReading(); $("#reading-scroll").scrollTop = 0; };
   const input = $("#chat-input");
   const log = $("#chat-log");
   $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat(); });
@@ -2685,9 +3100,19 @@ function wireControls() {
     catch (e) { oops(e); }
   };
   $("#btn-manage-categories").onclick = openCategories;
+  $("#btn-manage-plans").onclick = async () => {
+    await closeSheet($("#dialog-auth"));
+    state.reading.sub = "plan"; state.reading.planId = null;
+    setTab("reading");
+  };
+  $("#form-plan").addEventListener("submit", (e) => { e.preventDefault(); savePlanFromEditor(); });
+  $("#p-days").oninput = $("#p-start").oninput = refreshPlanSummary;
+  $("#btn-plan-fill").onclick = fillPlanFromBook;
+  $("#btn-plan-delete").onclick = deletePlanFromEditor;
 
   $("#dialog-event").addEventListener("close", () => { state.openOcc = null; });
   $("#form-reading").addEventListener("submit", (e) => { e.preventDefault(); saveReadingFromDialog(); });
+  $("#form-learned").addEventListener("submit", (e) => { e.preventDefault(); saveLearned(); });
 }
 
 
@@ -2757,6 +3182,14 @@ async function init() {
         else if (!state.reading.reax.some(key)) {
           state.reading.reax.push({ reading_id: rx.reading_id, user_id: rx.user_id, emoji: rx.emoji });
         }
+        if (state.activeTab === "reading") renderReading();
+        return;
+      }
+      if (p.table === "reading_plan_members") {
+        const m = p.eventType === "DELETE" ? p.old : p.new;
+        // A plan this device hasn't seen yet, or a new name: fetch both.
+        if (!planById(m.plan_id) || !state.members.has(m.user_id)) await loadRsvpData();
+        else applyPlanMember(m.plan_id, m.user_id, p.eventType !== "DELETE");
         if (state.activeTab === "reading") renderReading();
         return;
       }

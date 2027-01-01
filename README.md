@@ -138,13 +138,17 @@ link) before they can read anything; people already using the app keep access.
 The script's result shows the code. Admins can also copy the link or change the
 code from **Admin** (behind your picture, top right) in the app.
 
-### 12. (Optional) Reading plan + reactions
-Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first). Reading has
-its own **Reading** tab with a "Today" and a "The plan" sub-tab, per-week and
-per-member streak strips (all computed client-side), and the same emoji
-reactions as chat on other people's noted readings. The plan strip and the
-"The plan" sub-tab stay empty until an admin inserts a plan — see the header of
-the SQL file for the `insert` snippet.
+### 12. Reading plans + reactions
+Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first), then
+`supabase/15_reading_plans.sql` (needs `13_group_access.sql`; run it before
+deploying the app version that uses it). Any number of plans can run at once.
+Under **Reading → Plans**:
+
+- Admins add and edit plans (type a line per day, or fill in a whole book).
+- Anyone in the group can join. Each joined plan's passage shows under **Today**.
+- Each plan has a **What we're learning** feed for posts about a day or the whole plan.
+- A plan hides a week after its last day (`HIDE_AFTER_DAYS` in `public/lib/plans.js`).
+  Nothing is deleted, and admins can still open it under "Hidden plans".
 
 ### 13. Scheduled reminders
 Edge Functions → Deploy a new function → via editor, named `send-reminders`.
