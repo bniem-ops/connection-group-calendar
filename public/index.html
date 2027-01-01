@@ -2,34 +2,36 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Connection Group Calendar</title>
-  <meta name="theme-color" content="#f3f2f2" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <title>Connection Group</title>
+  <meta name="theme-color" content="#f5f3ef" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#171512" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Connection Group" />
+  <meta name="format-detection" content="telephone=no" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400&family=Lora:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
+       never run against newer markup. test/shell.test.mjs checks this. -->
+  <link rel="stylesheet" href="styles.css?v=24" />
 </head>
-<body>
+<body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
   <header class="topbar">
     <div class="topbar__id">
-      <p class="kicker kicker--accent">MERCY HILL &middot; GILBERT/NIEMERSKI CG &middot; TUE 7:00 PM</p>
       <h1 class="topbar__title">Connection Group</h1>
+      <p class="topbar__sub">Mercy Hill &middot; Gilbert/Niemerski &middot; Tuesdays 7 PM</p>
     </div>
     <div class="topbar__actions">
-      <button id="btn-chat" class="linkbtn" type="button">Chat<span id="chat-count" class="count-badge" hidden></span></button>
-      <span class="topbar__sep"></span>
-      <button id="btn-reading" class="linkbtn" type="button">Reading</button>
-      <span class="topbar__sep"></span>
-      <button class="linkbtn js-reminders" type="button">Reminders</button>
-      <span id="group-count" class="topbar__meta"></span>
-      <span class="topbar__sep"></span>
-      <button id="btn-new-event" class="btn btn--primary" type="button">+ New event</button>
-      <button class="linkbtn linkbtn--faint js-admin" type="button">Admin</button>
+      <button id="btn-reading" class="navbtn" type="button" aria-pressed="false"><span data-icon="book" data-size="20"></span>Reading</button>
+      <button id="btn-chat" class="navbtn" type="button" aria-pressed="false"><span data-icon="chat" data-size="20"></span>Chat<span id="chat-count" class="count-badge" hidden></span></button>
+      <button id="btn-new-event" class="btn btn--primary" type="button"><span data-icon="plus" data-size="18"></span>New event</button>
+      <button class="iconbtn js-reminders" type="button" aria-label="Turn on reminders" title="Turn on reminders" hidden><span data-icon="bell"></span></button>
+      <button class="mebtn js-me" type="button" aria-label="You and settings"></button>
     </div>
   </header>
 
@@ -39,91 +41,78 @@
       <!-- ===== Calendar tab ===== -->
       <section id="view-calendar" class="view">
         <header class="viewhead">
-          <div>
-            <p class="kicker kicker--accent">MERCY HILL &middot; GILBERT/NIEMERSKI CG &middot; TUE 7:00 PM</p>
+          <div class="viewhead__id">
             <h1 class="viewhead__title">Connection Group</h1>
+            <p class="viewhead__sub">Gilbert/Niemerski &middot; Tuesdays 7 PM</p>
           </div>
           <span class="viewhead__right">
-            <button class="linkbtn js-reminders" type="button">Reminders</button>
-            <button class="linkbtn linkbtn--faint js-admin" type="button">Admin</button>
+            <button class="iconbtn js-reminders" type="button" aria-label="Turn on reminders" hidden><span data-icon="bell"></span></button>
+            <button class="mebtn js-me" type="button" aria-label="You and settings"></button>
           </span>
         </header>
 
-        <div class="layout">
+        <div id="cal-scroll" class="layout">
           <aside class="rail rail--left">
-            <p class="kicker">Categories</p>
+            <h2 class="sect">Categories</h2>
             <div id="cat-rail" class="cat-rail"></div>
-            <div class="rail__rule"></div>
-            <p class="kicker">Needs you</p>
-            <p id="needs-you" class="rail__needs"></p>
-            <div id="rail-signup" class="rail__signup" hidden></div>
-            <div class="rail__rule"></div>
-            <nav class="rail__links">
-              <button id="lnk-categories" class="rail__link" type="button">Manage categories</button>
-              <button id="lnk-admins" class="rail__link" type="button">Admins &amp; members</button>
-              <button id="lnk-export" class="rail__link" type="button">Export to Google Cal</button>
-            </nav>
+            <h2 class="sect">Needs you</h2>
+            <div id="needs-you" class="rail__needs"></div>
+            <div id="rail-signup" class="rail__needs" hidden></div>
           </aside>
 
           <main class="cal">
-            <div class="monthbar">
-              <h2 id="month-label" class="monthbar__label">&nbsp;</h2>
-              <div class="monthbar__nav">
-                <button id="btn-prev" class="navsq" type="button" aria-label="Previous month">&#8249;</button>
-                <button id="btn-next" class="navsq" type="button" aria-label="Next month">&#8250;</button>
-                <button id="btn-today" class="today-pill" type="button" hidden>Today</button>
+            <div class="monthcard">
+              <div class="monthbar">
+                <h2 id="month-label" class="monthbar__label">&nbsp;</h2>
+                <div class="monthbar__nav">
+                  <button id="btn-today" class="btn btn--small" type="button" hidden>Today</button>
+                  <button id="btn-prev" class="iconbtn" type="button" aria-label="Previous month"><span data-icon="left"></span></button>
+                  <button id="btn-next" class="iconbtn" type="button" aria-label="Next month"><span data-icon="right"></span></button>
+                </div>
               </div>
-              <p class="monthbar__hint">Hover a day and tap + to add &middot; drag your event to move it</p>
+              <div id="weekhead" class="weekhead" aria-hidden="true"></div>
+              <div id="grid" class="grid"></div>
             </div>
-            <div id="weekhead" class="weekhead"></div>
-            <div id="grid" class="grid" role="grid"></div>
-            <section id="daysection" class="daysection"></section>
-            <section id="scripture" class="scripture"></section>
-            <button id="needsnack" class="needsnack" type="button" hidden></button>
-            <p id="nextup" class="nextup"></p>
+            <section id="daysection" class="daysection" aria-live="polite"></section>
+            <section id="scripture" class="dayread-host"></section>
+            <button id="needsnack" class="nudge" type="button" hidden></button>
+            <section id="nextup" class="nextup"></section>
             <p id="status-line" class="status-line" role="status"></p>
           </main>
 
           <aside id="weekrail" class="rail rail--right"></aside>
         </div>
+
+        <button id="fab" class="fab" type="button" aria-label="Add an event"><span data-icon="plus" data-size="26"></span></button>
       </section>
 
       <!-- ===== Chat tab ===== -->
       <section id="view-chat" class="view" hidden>
         <header class="viewhead">
-          <div>
-            <p class="kicker kicker--accent">MERCY HILL &middot; GILBERT/NIEMERSKI CG &middot; TUE 7:00 PM</p>
+          <div class="viewhead__id">
             <h1 class="viewhead__title">Group chat</h1>
+            <p id="chat-incount" class="viewhead__sub">&nbsp;</p>
           </div>
           <span class="viewhead__right">
-            <span id="chat-incount" class="viewhead__meta"></span>
-            <button id="chat-mute" class="linkbtn" type="button">Mute</button>
-            <button id="chat-close" class="btn btn--icon" type="button" aria-label="Close">&times;</button>
+            <button id="chat-mute" class="iconbtn" type="button"></button>
+            <button id="chat-close" class="iconbtn only-desktop" type="button" aria-label="Close chat"><span data-icon="close"></span></button>
           </span>
         </header>
 
         <div class="chat">
           <div id="chat-log" class="chatlog" aria-live="polite"></div>
-
-          <div id="attach-sheet" class="attachsheet" hidden>
-            <div class="attachsheet__head">
-              <p class="kicker">Attach an event</p>
-              <button id="attach-cancel" class="linkbtn" type="button">Cancel</button>
-            </div>
-            <div id="attach-list" class="attachsheet__list"></div>
-          </div>
+          <button id="chat-jump" class="jump" type="button" hidden>Latest</button>
 
           <form id="chat-form" class="cchat">
             <div id="draft-card" class="draftcard" hidden></div>
-            <div class="cchat__row1">
-              <div id="emoji-pop" class="emoji-pop" hidden></div>
-              <button id="chat-emoji" class="btn btn--icon" type="button" aria-label="Emoji">&#128578;</button>
-              <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Say something to the group&hellip;" aria-label="Message"></textarea>
-              <button id="chat-send" class="btn btn--primary" type="submit">Send</button>
-            </div>
-            <div class="cchat__row2">
-              <button id="attach-open" class="attachpill" type="button"><span class="attachpill__plus">+</span> Attach an event</button>
-              <span class="cchat__cap">Everyone gets a push unless they've muted</span>
+            <div id="emoji-pop" class="emoji-pop" hidden></div>
+            <div class="cchat__row">
+              <button id="attach-open" class="iconbtn" type="button" aria-label="Attach an event" title="Attach an event"><span data-icon="calendar"></span></button>
+              <div class="cchat__box">
+                <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Message the group" aria-label="Message" enterkeyhint="send"></textarea>
+                <button id="chat-emoji" class="iconbtn" type="button" aria-label="Emoji"><span data-icon="smile"></span></button>
+              </div>
+              <button id="chat-send" class="sendbtn" type="submit" aria-label="Send" disabled><span data-icon="send"></span></button>
             </div>
           </form>
         </div>
@@ -132,229 +121,244 @@
       <!-- ===== Reading tab ===== -->
       <section id="view-reading" class="view" hidden>
         <header class="viewhead">
-          <div>
-            <p class="kicker kicker--accent">MERCY HILL &middot; GILBERT/NIEMERSKI CG &middot; TUE 7:00 PM</p>
+          <div class="viewhead__id">
             <h1 class="viewhead__title">Reading</h1>
+            <p id="reading-daycount" class="viewhead__sub">&nbsp;</p>
           </div>
           <span class="viewhead__right">
-            <span id="reading-daycount" class="viewhead__meta"></span>
-            <button id="reading-close" class="btn btn--icon" type="button" aria-label="Close">&times;</button>
+            <button id="reading-close" class="iconbtn only-desktop" type="button" aria-label="Close reading"><span data-icon="close"></span></button>
           </span>
         </header>
 
-        <div class="rdsub" role="tablist">
-          <button id="rdsub-today" class="rdsub__tab" type="button" role="tab" aria-selected="true">Today</button>
-          <button id="rdsub-plan" class="rdsub__tab" type="button" role="tab" aria-selected="false">The plan</button>
+        <div class="segwrap">
+          <div class="seg" role="tablist" aria-label="Reading">
+            <button id="rdsub-today" class="seg__tab" type="button" role="tab" aria-selected="true">Today</button>
+            <button id="rdsub-plan" class="seg__tab" type="button" role="tab" aria-selected="false">The plan</button>
+          </div>
         </div>
 
-        <div id="reading-scroll" class="rd" aria-live="polite"></div>
+        <div id="reading-scroll" class="rd"></div>
       </section>
 
     </div>
 
+    <p id="offline" class="offline" role="status" hidden>You're offline. Showing what was saved last.</p>
+
     <nav class="tabbar" aria-label="Sections">
       <button id="tab-calendar" class="tab" type="button" aria-current="page">
-        <span class="tab__ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg></span>
-        <span class="tab__label">Calendar</span>
+        <span class="tab__ico"><span data-icon="calendar" data-size="24"></span></span><span class="tab__label">Calendar</span>
       </button>
       <button id="tab-reading" class="tab" type="button">
-        <span class="tab__ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg></span>
-        <span class="tab__label">Reading</span>
+        <span class="tab__ico"><span data-icon="book" data-size="24"></span></span><span class="tab__label">Reading</span>
       </button>
       <button id="tab-chat" class="tab" type="button">
-        <span class="tab__ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg><span id="tab-chat-dot" class="tab__dot" hidden></span></span>
-        <span class="tab__label">Chat</span>
+        <span class="tab__ico"><span data-icon="chat" data-size="24"></span><span id="tab-chat-dot" class="tab__dot" hidden></span></span><span class="tab__label">Chat</span>
       </button>
     </nav>
   </div>
 
-  <!-- Composer: slide-in panel, not a modal -->
-  <section id="composer" class="composer" hidden aria-label="Event composer">
-    <form id="form-event">
-      <div class="composer__head">
-        <p id="composer-kicker" class="kicker kicker--accent">New event</p>
-        <button id="composer-close" class="btn btn--icon" type="button" aria-label="Close">&times;</button>
+  <!-- Add / edit an event -->
+  <dialog id="composer" class="sheet sheet--full" aria-labelledby="composer-kicker">
+    <form id="form-event" class="sheet__form" novalidate>
+      <div class="sheet__bar">
+        <button id="btn-cancel-event" class="btn btn--text" type="button">Cancel</button>
+        <h2 id="composer-kicker" class="sheet__title">New event</h2>
+        <button id="btn-save-event" class="btn btn--primary" type="submit">Save</button>
       </div>
+      <div class="sheet__body">
+        <p id="form-msg" class="form-msg" role="alert"></p>
+        <input id="f-title" class="composer__title" type="text" maxlength="200" placeholder="What's happening?" aria-label="Title" autocomplete="off" />
+        <div id="f-category-pills" class="pillrow" role="radiogroup" aria-label="Category"></div>
+        <input id="f-category" type="hidden" />
 
-      <input id="f-title" class="composer__title" type="text" maxlength="200" placeholder="Untitled event" />
+        <h3 class="sect">When</h3>
+        <div class="group">
+          <label class="line"><span>All day</span><input id="f-allday" class="switch" type="checkbox" role="switch" /></label>
+          <label class="line"><span>Date</span><input id="f-date" type="date" required /></label>
+          <label class="line time-only"><span>Starts</span><input id="f-start" type="time" /></label>
+          <label class="line time-only"><span>Ends</span><input id="f-end" type="time" /></label>
+          <label class="line"><span>Repeats</span>
+            <select id="f-freq">
+              <option value="">Never</option>
+              <option value="DAILY">Daily</option>
+              <option value="WEEKLY">Weekly</option>
+              <option value="MONTHLY">Monthly</option>
+            </select>
+          </label>
+          <label class="line repeat-only"><span id="f-interval-label">Every</span><input id="f-interval" type="number" inputmode="numeric" min="1" max="52" value="1" /></label>
+          <label class="line repeat-only"><span>Until</span><input id="f-until" type="date" /></label>
+          <label class="line"><span>Reminder</span>
+            <select id="f-remind">
+              <option value="">None</option>
+              <option value="15">15 minutes before</option>
+              <option value="60">1 hour before</option>
+              <option value="1440" selected>1 day before</option>
+              <option value="2880">2 days before</option>
+            </select>
+          </label>
+        </div>
 
-      <div id="f-category-pills" class="pillrow" role="radiogroup" aria-label="Category"></div>
-      <input id="f-category" type="hidden" />
+        <h3 class="sect">Details</h3>
+        <label class="field"><span>Where</span><input id="f-location" type="text" maxlength="200" placeholder="Address or place" autocomplete="off" /></label>
+        <label class="field"><span>Note to the group</span><textarea id="f-desc" rows="3" maxlength="2000" placeholder="What to read, what to bring, childcare&hellip;"></textarea></label>
+        <label class="field"><span>Photo link <span class="field__opt">(optional)</span></span><input id="f-photo" type="url" placeholder="https://" autocomplete="off" /></label>
 
-      <div class="field-row">
-        <label class="field field--grow"><span>Date</span><input id="f-date" type="date" required /></label>
-        <label class="field time-only"><span>Start</span><input id="f-start" type="time" /></label>
-        <label class="field time-only"><span>End</span><input id="f-end" type="time" /></label>
-      </div>
+        <h3 class="sect">Ask the group</h3>
+        <div class="group">
+          <label class="line"><span>RSVPs</span><input id="f-rsvp" class="switch" type="checkbox" role="switch" checked /></label>
+          <label class="line"><span>Bring list</span><input id="f-bring" class="switch" type="checkbox" role="switch" /></label>
+          <label class="line"><span>Sign-up sheet<small>Snack, meal train and so on</small></span><input id="f-signup" class="switch" type="checkbox" role="switch" /></label>
+          <label class="line signup-only"><span>Sign up for</span><input id="f-signup-label" type="text" maxlength="40" placeholder="Snack" autocomplete="off" /></label>
+          <label class="line signup-only"><span>Spots each time</span><input id="f-signup-slots" type="number" inputmode="numeric" min="1" max="6" value="2" /></label>
+        </div>
 
-      <label class="field field--check">
-        <input id="f-allday" type="checkbox" /><span>All day</span>
-      </label>
-
-      <label class="field"><span>Where</span><input id="f-location" type="text" maxlength="200" /></label>
-      <label class="field"><span>Note to the group</span><textarea id="f-desc" rows="2" maxlength="2000"></textarea></label>
-      <label class="field"><span>Photo URL (optional)</span><input id="f-photo" type="url" placeholder="https://..." /></label>
-
-      <div class="field-row">
-        <label class="field field--grow">
-          <span>Repeats</span>
-          <select id="f-freq">
-            <option value="">Doesn't repeat</option>
-            <option value="DAILY">Daily</option>
-            <option value="WEEKLY">Weekly</option>
-            <option value="MONTHLY">Monthly</option>
-          </select>
-        </label>
-        <label class="field repeat-only"><span>Every</span><input id="f-interval" type="number" min="1" max="52" value="1" /></label>
-        <label class="field repeat-only"><span>Until</span><input id="f-until" type="date" /></label>
-      </div>
-
-      <label class="field">
-        <span>Remind</span>
-        <select id="f-remind">
-          <option value="">No reminder</option>
-          <option value="15">15 minutes before</option>
-          <option value="60">1 hour before</option>
-          <option value="1440" selected>1 day before</option>
-          <option value="2880">2 days before</option>
-        </select>
-      </label>
-
-      <label class="field field--check"><input id="f-rsvp" type="checkbox" checked /><span>Ask for RSVPs</span></label>
-      <label class="field field--check"><input id="f-bring" type="checkbox" /><span>Collect a bring-list</span></label>
-
-      <label class="field field--check"><input id="f-signup" type="checkbox" /><span>Sign-up sheet (snack, meal train, etc.)</span></label>
-      <div id="f-signup-fields" class="field-row" hidden>
-        <label class="field field--grow"><span>Label</span><input id="f-signup-label" type="text" maxlength="40" placeholder="Snack" /></label>
-        <label class="field"><span>Slots per week</span><input id="f-signup-slots" type="number" min="1" max="6" value="2" /></label>
-      </div>
-
-      <p id="form-msg" class="form-msg"></p>
-
-      <div class="composer__foot">
-        <button id="btn-delete-event" class="btn-text-danger" type="button" hidden>Delete</button>
-        <button id="btn-save-event" class="btn btn--primary" type="button">Save event</button>
-        <button id="btn-cancel-event" class="btn" type="button">Cancel</button>
-        <span class="composer__hint">&#8984;&#8629; to save</span>
+        <button id="btn-delete-event" class="btn btn--big btn--danger-quiet" type="button" hidden><span data-icon="trash" data-size="18"></span>Delete event</button>
       </div>
     </form>
-  </section>
+  </dialog>
 
-  <!-- Mobile event detail + RSVP -->
-  <dialog id="dialog-event" class="sheet">
-    <div id="event-scroll" class="sheet__scroll"></div>
+  <!-- Event detail + RSVP -->
+  <dialog id="dialog-event" class="sheet" aria-label="Event">
+    <div class="sheet__grab"></div>
+    <div id="event-scroll" class="sheet__body"></div>
+  </dialog>
+
+  <!-- Attach an event to a chat message -->
+  <dialog id="attach-sheet" class="sheet" aria-labelledby="attach-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <h2 id="attach-title" class="sheet__title sheet__title--left">Attach an event</h2>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <div id="attach-list" class="sheet__body"></div>
+  </dialog>
+
+  <!-- You + settings -->
+  <dialog id="dialog-me" class="sheet" aria-label="You and settings">
+    <div class="sheet__grab"></div>
+    <div class="sheet__body">
+      <div class="mehead">
+        <span id="me-avatar"></span>
+        <div class="mehead__mid"><p id="me-name" class="mehead__name"></p><p id="me-sub" class="muted"></p></div>
+        <button id="me-edit" class="btn btn--small" type="button">Edit name</button>
+      </div>
+
+      <h3 class="sect">Notifications on this device</h3>
+      <div class="group">
+        <label class="line"><span>Event reminders<small id="me-push-hint" hidden></small></span><input id="me-push" class="switch" disabled type="checkbox" role="switch" /></label>
+        <label class="line" id="me-chat-line"><span>Chat messages<small>A notification for each new message</small></span><input id="me-chat" class="switch" disabled type="checkbox" role="switch" /></label>
+      </div>
+
+      <h3 class="sect">The app</h3>
+      <div class="rows">
+        <button id="me-install" class="row" type="button" hidden><span data-icon="download" data-size="20"></span><span class="row__label">Install on this device</span><span data-icon="right" data-size="18"></span></button>
+        <button id="lnk-export" class="row" type="button"><span data-icon="calendar" data-size="20"></span><span class="row__label">Save events to my own calendar</span><span data-icon="right" data-size="18"></span></button>
+        <button class="row js-admin" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label js-admin-label">Admin sign in</span><span data-icon="right" data-size="18"></span></button>
+      </div>
+      <p id="me-tz" class="muted mefoot"></p>
+    </div>
   </dialog>
 
   <!-- Group invite code (shown until this device has joined) -->
-  <dialog id="dialog-join" class="dialog">
-    <form id="form-join" method="dialog">
-      <div class="dialog__head"><h3>Join the group</h3></div>
-      <p class="muted">This app is just for our group. Enter the invite code, or ask someone in the group for the invite link.</p>
+  <dialog id="dialog-join" class="sheet sheet--welcome" data-locked aria-labelledby="join-title">
+    <form id="form-join" class="sheet__body welcome">
+      <img class="welcome__mark" src="icons/icon.svg" alt="" width="84" height="84" />
+      <h2 id="join-title" class="welcome__title">Connection Group</h2>
+      <p class="welcome__text">Our calendar, reading and chat in one place. Enter the invite code, or open the invite link someone in the group sent you.</p>
       <label class="field"><span>Invite code</span>
-        <input id="join-code" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
+        <input id="join-code" class="codeinput" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
       </label>
       <p id="join-msg" class="form-msg" role="status"></p>
-      <div class="dialog__foot">
-        <button class="linkbtn linkbtn--faint js-admin" type="button">Admin</button>
-        <button id="btn-join" class="btn btn--primary" type="submit">Join</button>
-      </div>
+      <button id="btn-join" class="btn btn--primary btn--big btn--wide" type="submit">Join the group</button>
+      <button class="btn btn--text js-admin" type="button">Admin sign in</button>
     </form>
   </dialog>
 
   <!-- Admin sign in -->
-  <dialog id="dialog-auth" class="dialog">
-    <form id="form-auth" method="dialog">
-      <div class="dialog__head">
-        <h3>Admin sign in</h3>
-        <button class="btn btn--icon" value="close" aria-label="Close" type="submit" formnovalidate>&times;</button>
-      </div>
-      <div id="auth-signed-out">
-        <p class="muted">Enter your admin email. We'll send a one-time sign-in link.</p>
-        <label class="field"><span>Email</span>
-          <input id="auth-email" type="email" autocomplete="email" required placeholder="you@example.com" />
-        </label>
-        <p id="auth-msg" class="muted"></p>
-        <div class="dialog__foot">
-          <button id="btn-send-link" class="btn btn--primary" type="button">Send link</button>
+  <dialog id="dialog-auth" class="sheet" aria-labelledby="auth-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <h2 id="auth-title" class="sheet__title sheet__title--left">Admin</h2>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <div class="sheet__body">
+      <form id="form-auth">
+        <div id="auth-signed-out">
+          <p class="muted">Enter your admin email and we'll send you a one-time sign-in link.</p>
+          <label class="field"><span>Email</span>
+            <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" required placeholder="you@example.com" enterkeyhint="send" />
+          </label>
+          <p id="auth-msg" class="form-msg" role="alert"></p>
+          <button id="btn-send-link" class="btn btn--primary btn--big btn--wide" type="submit">Email me a link</button>
         </div>
+      </form>
+      <div id="auth-sent" class="sent" hidden>
+        <span class="sent__ico" data-icon="mail" data-size="30"></span>
+        <h3 class="mini__title">Check your email</h3>
+        <p class="mini__text">We sent a sign-in link to <strong id="auth-sent-to"></strong>. It can take a few minutes, and it may land in spam.</p>
+        <button id="btn-resend" class="btn btn--big btn--wide" type="button">Use a different email</button>
       </div>
       <div id="auth-signed-in" hidden>
-        <p>Signed in as <strong id="auth-who"></strong>.</p>
+        <p class="muted">Signed in as <strong id="auth-who"></strong></p>
         <p id="auth-admin-note" class="muted"></p>
-        <p id="reminder-status" class="muted" role="status" hidden></p>
+        <p id="reminder-status" class="statuschip" role="status" hidden></p>
         <div id="invite-box" hidden>
-          <p class="kicker">Group invite code</p>
-          <p><strong id="invite-code"></strong></p>
-          <div class="dialog__foot">
-            <button id="btn-copy-invite" class="btn" type="button">Copy invite link</button>
-            <button id="btn-new-invite" class="btn" type="button">New code</button>
+          <h3 class="sect">Group invite code</h3>
+          <div class="invite">
+            <strong id="invite-code" class="invite__code"></strong>
+            <div class="invite__acts">
+              <button id="btn-copy-invite" class="btn btn--primary" type="button">Share link</button>
+              <button id="btn-new-invite" class="btn" type="button">New code</button>
+            </div>
           </div>
         </div>
-        <div class="dialog__foot">
-          <button id="btn-manage-categories" class="btn" type="button">Categories</button>
-          <button id="btn-sign-out" class="btn" type="button">Sign out</button>
+        <h3 class="sect">Manage</h3>
+        <div class="rows">
+          <button id="btn-manage-categories" class="row" type="button"><span data-icon="tag" data-size="20"></span><span class="row__label">Categories</span><span data-icon="right" data-size="18"></span></button>
+          <button id="btn-sign-out" class="row row--danger" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label">Sign out</span></button>
         </div>
       </div>
-    </form>
+    </div>
   </dialog>
 
   <!-- Category manager -->
-  <dialog id="dialog-categories" class="dialog">
-    <form method="dialog">
-      <div class="dialog__head">
-        <h3>Categories</h3>
-        <button class="btn btn--icon" value="close" aria-label="Close">&times;</button>
-      </div>
+  <dialog id="dialog-categories" class="sheet" aria-labelledby="cats-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <h2 id="cats-title" class="sheet__title sheet__title--left">Categories</h2>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <div class="sheet__body">
       <div id="category-list" class="category-list"></div>
-      <div class="reminder-add">
-        <input id="c-name" type="text" placeholder="New category" maxlength="60" />
-        <input id="c-color" type="color" value="#b68235" />
-        <button id="btn-add-category" class="btn" type="button">Add</button>
-      </div>
-    </form>
+      <h3 class="sect">Add a category</h3>
+      <form id="form-category" class="category-row">
+        <input id="c-color" type="color" value="#b68235" aria-label="Color" />
+        <input id="c-name" type="text" placeholder="New category" maxlength="60" aria-label="Name" autocomplete="off" />
+        <button id="btn-add-category" class="btn btn--primary" type="submit">Add</button>
+      </form>
+    </div>
   </dialog>
 
   <!-- Log / edit a scripture reading for a day -->
-  <dialog id="dialog-reading" class="dialog">
-    <form id="form-reading" method="dialog">
-      <div class="dialog__head">
-        <h3 id="reading-title">What did you read?</h3>
-        <button class="btn btn--icon" value="cancel" aria-label="Close" type="submit" formnovalidate>&times;</button>
-      </div>
-      <p id="reading-day" class="muted"></p>
-      <label class="field"><span>Passage</span>
-        <input id="reading-ref" type="text" maxlength="200" required placeholder="e.g. John 3:16-21" />
-      </label>
+  <dialog id="dialog-reading" class="sheet" aria-labelledby="reading-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <div class="sheet__title sheet__title--left"><h2 id="reading-title">What did you read?</h2><p id="reading-day" class="muted"></p></div>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <form id="form-reading" class="sheet__body" novalidate>
       <div id="reading-chips" class="readchips" hidden></div>
+      <label class="field"><span>Passage</span>
+        <input id="reading-ref" type="text" maxlength="200" required placeholder="John 3:16-21" autocomplete="off" />
+      </label>
       <label class="field"><span>Note <span class="field__opt">(optional)</span></span>
         <textarea id="reading-note" rows="3" maxlength="2000" placeholder="A verse that stood out, a question, a takeaway&hellip;"></textarea>
       </label>
-      <p id="reading-msg" class="form-msg"></p>
-      <div class="dialog__foot">
-        <button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button>
-        <button id="btn-reading-save" class="btn btn--primary" value="ok" type="submit">Save</button>
-      </div>
+      <p id="reading-msg" class="form-msg" role="alert"></p>
+      <button id="btn-reading-save" class="btn btn--primary btn--big btn--wide" type="submit">Save</button>
     </form>
   </dialog>
 
-  <!-- Display name (first RSVP / message) -->
-  <dialog id="dialog-name" class="dialog">
-    <form id="form-name" method="dialog">
-      <div class="dialog__head">
-        <h3>Your name</h3>
-        <button class="btn btn--icon" value="cancel" aria-label="Close" type="submit" formnovalidate>&times;</button>
-      </div>
-      <p class="muted">So the group can see who's coming and talking. You'll only be asked once.</p>
-      <label class="field"><span>Name</span>
-        <input id="name-input" type="text" maxlength="60" autocomplete="name" required placeholder="First name & last initial" />
-      </label>
-      <div class="dialog__foot">
-        <button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button>
-        <button id="btn-name-save" class="btn btn--primary" value="ok" type="submit">Save</button>
-      </div>
-    </form>
-  </dialog>
-
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=24"></script>
 </body>
 </html>
