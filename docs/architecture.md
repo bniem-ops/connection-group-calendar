@@ -78,6 +78,7 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 | `reading_plans`, `reading_plan_days` | any number of plans, one passage per day | a day's date is `starts_on + day_index - 1`; hiding a week after the end is client-side |
 | `reading_plan_members` | who joined which plan | you add/remove only yourself; admins can remove anyone |
 | `readings` | passages people logged | `plan_id` + `plan_day` count it toward a plan; `kind='reflection'` is a post about a whole plan and never counts as a day read |
+| `linked_devices`, `link_codes` | which person a browser acts as; one-time codes | no client access; only through the functions in `16_devices.sql` |
 | `admins` | allowlisted emails | readable/writable only by admins |
 
 Times are stored as `timestamptz` (UTC instants). The app treats them as
@@ -88,6 +89,13 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 - After `13_group_access.sql`, every table below also requires group access
   (`has_group_access()`), granted by entering the invite code. "Public" here then
   means "anyone in the group".
+
+- After `16_devices.sql`, "you" in every rule is `current_person()`, not `auth.uid()`:
+  the linked person for this browser, or the browser's own id if it isn't linked.
+  New policies and client code must use the person id. New tables that reference
+  `members` must be added to `merge_person()`.
+- A device code lets its holder act as that person until used or expired. Admins can
+  make one for anybody, so an admin can act as any member. Codes never carry admin rights.
 
 - Anon key ships in the client (by design). RLS is the protection.
 - Public `SELECT` on `categories`, `events`, `event_reminders`, `event_exceptions`.

@@ -3,7 +3,7 @@
 // >=1100px: categories, month and week side by side; chat and reading slide in.
 
 import { supabase } from "./lib/supabase.js";
-import { GROUP_TIMEZONE } from "./config.js";
+import { APP_URL, GROUP_TIMEZONE } from "./config.js";
 import {
   fetchCategories, fetchEvents, saveEvent, deleteEvent, cancelOccurrence,
   updateEventTiming, createCategory, updateCategory, deleteCategory,
@@ -39,6 +39,9 @@ import {
   hasGroupAccess, joinGroup, fetchInviteCode, newInviteCode, inviteLink, takeCodeFromUrl,
   fetchReminderLastRun,
 } from "./lib/access.js";
+import {
+  personFor, createLinkCode, useLinkCode, isLinkCode, prettyCode, fetchPeople, adminLinkOffer,
+} from "./lib/devices.js";
 import {
   icon, hydrateIcons, avatar, haptic, openSheet, closeSheet, toast, confirmSheet, askSheet, actionSheet,
 } from "./lib/ui.js";
@@ -1655,7 +1658,7 @@ function rsvpMsg(container, text) {
 
 async function ensureMember() {
   if (!state.myUserId) {
-    try { const s = await ensureAnonSession(); state.myUserId = s.user.id; } catch { return false; }
+    try { state.myUserId = await personFor(await ensureAnonSession()); } catch { return false; }
     await loadRsvpData();
   }
   if (!state.members.has(state.myUserId)) return changeName();
@@ -1668,6 +1671,8 @@ async function changeName() {
     title: current ? "Change your name" : "What's your name?",
     body: "This is how the group sees you in RSVPs, readings and chat.",
     label: "Name", value: current, placeholder: "First name and last initial", maxLength: 60,
+    // The moment someone would otherwise become a second person.
+    alt: current ? null : { label: "I already use the app on another device", onPick: enterDeviceCode },
   });
   if (!name) return false;
   if (name === current) return true;
@@ -2719,7 +2724,7 @@ async function refreshAuthUI() {
   $("#auth-signed-out").hidden = signedIn || state.linkSent;
   $("#auth-sent").hidden = signedIn || !state.linkSent;
   $("#auth-signed-in").hidden = !signedIn;
-  $("#btn-manage-categories").hidden = $("#btn-manage-plans").hidden = !state.isAdmin;
+  $("#btn-manage-categories").hidden = $("#btn-manage-plans").hidden = $("#btn-help-device").hidden = !state.isAdmin;
   if (signedIn) {
     $("#auth-who").textContent = s.user.email;
     $("#auth-admin-note").textContent = state.isAdmin ? "" : "This email isn't on the admin list, so you can only change your own events.";
@@ -2860,9 +2865,117 @@ async function refreshOnReturn(onlyIfNewDay) {
     if (state.reading.date === old) state.reading.date = today;
   }
   if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then((reg) => reg && reg.update()).catch(() => {});
+  // Another of this person's devices may have combined two people meanwhile.
+  state.myUserId = (await personFor(state.session)) || state.myUserId;
   await loadData();
   if (state.activeTab === "reading") renderReading();
   if (state.chat.loaded) await loadChat(); else await probeUnread();
+}
+
+// ---------- one person, several devices ----------
+async function addDevice() {
+  if (!(await ensureMember())) return;
+  try { showDeviceCode(await createLinkCode()); } catch (e) { oops(e); }
+}
+// person: set when an admin is making the code for somebody else.
+function showDeviceCode(code, person) {
+  $("#device-title").textContent = person ? `A code for ${person.display_name}` : "Add another device";
+  $("#device-code").textContent = prettyCode(code);
+  $("#device-expiry").textContent = person ? "Works once, for the next 24 hours" : "Works once, for the next 15 minutes";
+  const steps = [
+    `On ${person ? "their" : "the other"} device, open ${APP_URL.replace(/^https:\/\//, "")}`,
+    "If it asks for a code, enter this one",
+    "Otherwise tap the circle at the top right, then “Enter a code from another device”",
+  ];
+  // Safari and the installed app keep separate sign-ins on an iPhone.
+  steps.push("On an iPhone, add it to the Home Screen first and do this from there");
+  $("#device-steps").replaceChildren(...steps.map((t) => el("li", null, t)));
+  $("#device-who").textContent = person ? person.display_name : "you";
+  $("#device-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(prettyCode(code)); toast("Code copied", { kind: "ok" }); }
+    catch { toast("Couldn't copy. Type it in instead.", { kind: "error" }); }
+  };
+  openSheet($("#dialog-device"));
+}
+async function enterDeviceCode() {
+  const code = await askSheet({
+    title: "Enter your device code",
+    body: "On a device where you already use the app, tap your picture, then “Add another device”. Enter the code it shows.",
+    label: "Device code", placeholder: "GHJK-MNPQ", confirm: "Continue", maxLength: 20,
+  });
+  if (!code) return false;
+  const problem = await linkThisDevice(code);
+  if (problem) toast(problem, { kind: "error" });
+  return false;   // on success the page is already reloading
+}
+// -> what went wrong, or "" if it linked (the page reloads) or was cancelled.
+async function linkThisDevice(code) {
+  try {
+    const look = await useLinkCode(code);
+    if (look.status === "wait") return "Too many wrong codes just now. Try again in 10 minutes.";
+    if (look.status === "same") return `This device is already ${look.name}.`;
+    if (look.status !== "preview") return "That code isn't right, or it has expired. Make a new one and try again.";
+    const sure = await confirmSheet({
+      title: `Use this device as ${look.name}?`,
+      body: look.moves
+        ? `Everything you've done here as “${look.moves}” moves to “${look.name}”: RSVPs, chat, readings and events. This can't be undone.`
+        : `You'll be “${look.name}” here, with the same RSVPs, chat and readings.`,
+      confirm: look.moves ? "Combine" : "Yes, that's me",
+    });
+    if (!sure) return "";
+    const res = await useLinkCode(code, true);
+    if (res.status !== "ok") return "That code has just expired. Make a new one and try again.";
+    reloadAs(`You're ${res.name} on this device now`);
+    return "";
+  } catch (e) { return friendly(e); }
+}
+// Everything on screen belongs to the person before, so start clean.
+const SAY_KEY = "gc.say";
+function reloadAs(message) {
+  dropCache();
+  try { sessionStorage.setItem(SAY_KEY, message); } catch { /* ignore */ }
+  location.reload();
+}
+function sayAfterReload() {
+  try {
+    const m = sessionStorage.getItem(SAY_KEY);
+    sessionStorage.removeItem(SAY_KEY);
+    if (m) toast(m, { kind: "ok", ms: 5000 });
+  } catch { /* ignore */ }
+}
+// An admin signing in where they already had a name: offer to be one person.
+async function offerAdminLink() {
+  if (!isEmailUser(state.session)) return;
+  const offer = await adminLinkOffer().catch(() => null);
+  if (!offer) return;
+  const yes = await confirmSheet({
+    title: `Are you ${offer.from}?`,
+    body: offer.to
+      ? `This device was already in use as “${offer.from}”, and your admin sign-in is “${offer.to}”. Combine them so the group sees one of you, as “${offer.to}”? This can't be undone.`
+      : `This device was already in use as “${offer.from}”. If that's you, your admin sign-in will use the same name, RSVPs, chat and readings.`,
+    confirm: offer.to ? "Combine" : "Yes, that's me", cancel: "No",
+  });
+  offer.asked();
+  if (!yes) return;
+  try {
+    const res = await offer.join();
+    if (res.status === "ok") reloadAs(`Your admin sign-in is ${res.name} now`);
+    else toast("Couldn't combine them. Use a device code instead.", { kind: "error" });
+  } catch (e) { oops(e); }
+}
+async function pickPersonToHelp() {
+  let people;
+  try { people = await fetchPeople(); } catch (e) { oops(e); return; }
+  const day = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: GROUP_TIMEZONE });
+  actionSheet({
+    title: "Who needs a new device?",
+    // The dates tell two entries with the same name apart.
+    items: people.map((p) => ({
+      label: p.display_name, icon: "user",
+      note: `Joined ${day(p.created_at)}` + (p.last_read_at ? `, last in chat ${day(p.last_read_at)}` : ""),
+      onPick: async () => { try { showDeviceCode(await createLinkCode(p.user_id), p); } catch (e) { oops(e); } },
+    })),
+  });
 }
 
 // ---------- group invite code ----------
@@ -2880,6 +2993,7 @@ async function ensureGroupAccess() {
       msg.textContent = "";
       $("#btn-join").disabled = true;
       try {
+        if (isLinkCode(code)) { msg.textContent = await linkThisDevice(code); return; }
         const res = await joinGroup(code);
         if (res === "ok") { joined = true; closeSheet(dlg); resolve(); return; }
         msg.textContent = res === "wait"
@@ -3081,6 +3195,9 @@ function wireControls() {
   // you + settings
   $$(".js-me").forEach((b) => (b.onclick = openMe));
   $("#me-edit").onclick = async () => { if (state.myUserId || (await ensureMember())) { if (await changeName()) toast("Name saved", { kind: "ok" }); } };
+  $("#me-add-device").onclick = addDevice;
+  $("#me-enter-code").onclick = enterDeviceCode;
+  $("#btn-help-device").onclick = pickPersonToHelp;
   $("#me-push").onchange = (e) => setReminders(e.target.checked);
   $("#me-chat").onchange = (e) => setChatMuted(!e.target.checked);
   $("#me-install").onclick = installApp;
@@ -3092,7 +3209,7 @@ function wireControls() {
   $("#form-auth").addEventListener("submit", (e) => { e.preventDefault(); sendAdminLink(); });
   $("#form-auth").noValidate = true;
   $("#btn-resend").onclick = () => { state.linkSent = false; refreshAuthUI(); };
-  $("#btn-sign-out").onclick = async () => { dropCache(); await signOut(); location.reload(); };   // reload starts a fresh member session
+  $("#btn-sign-out").onclick = async () => { dropCache(); await signOut(); location.reload(); };   // back to who this device was before
   $("#btn-copy-invite").onclick = shareInvite;
   $("#btn-new-invite").onclick = async () => {
     if (!(await confirmSheet({ title: "Make a new code?", body: "The old code and link stop working. Everyone already in the group stays in.", confirm: "New code" }))) return;
@@ -3139,7 +3256,7 @@ async function init() {
   if (!isEmailUser(state.session)) {
     try { state.session = await ensureAnonSession(); } catch (e) { console.warn("anon session failed", e); }
   }
-  const uid = state.session && state.session.user ? state.session.user.id : null;
+  const uid = await personFor(state.session);
   // No session while offline is normal; a different one means someone else's copy.
   if (uid && state.loaded && uid !== state.myUserId) { dropCache(); renderAll(); }
   state.myUserId = uid || state.myUserId;
@@ -3148,7 +3265,7 @@ async function init() {
 
   onAuthChange(async (session) => {
     state.session = session;
-    state.myUserId = (session && session.user ? session.user.id : null) || state.myUserId;
+    state.myUserId = (await personFor(session)) || state.myUserId;
     await computeIsAdmin();
     await refreshAuthUI();
     await loadRsvpData();
@@ -3158,6 +3275,8 @@ async function init() {
 
   await ensureGroupAccess();
   await loadData();
+  sayAfterReload();
+  offerAdminLink();
   openDeepLinkedEvent();
   lastRefresh = Date.now();
   document.addEventListener("visibilitychange", () => refreshOnReturn(false));

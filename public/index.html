@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=25" />
+  <link rel="stylesheet" href="styles.css?v=26" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -249,6 +249,12 @@
         <label class="line" id="me-chat-line"><span>Chat messages<small>A notification for each new message</small></span><input id="me-chat" class="switch" disabled type="checkbox" role="switch" /></label>
       </div>
 
+      <h3 class="sect">Your devices</h3>
+      <div class="rows">
+        <button id="me-add-device" class="row" type="button"><span data-icon="devices" data-size="20"></span><span class="row__label">Add another device</span><span data-icon="right" data-size="18"></span></button>
+        <button id="me-enter-code" class="row" type="button"><span data-icon="user" data-size="20"></span><span class="row__label">Enter a code from another device</span><span data-icon="right" data-size="18"></span></button>
+      </div>
+
       <h3 class="sect">The app</h3>
       <div class="rows">
         <button id="me-install" class="row" type="button" hidden><span data-icon="download" data-size="20"></span><span class="row__label">Install on this device</span><span data-icon="right" data-size="18"></span></button>
@@ -265,13 +271,32 @@
       <img class="welcome__mark" src="icons/icon.svg" alt="" width="84" height="84" />
       <h2 id="join-title" class="welcome__title">Connection Group</h2>
       <p class="welcome__text">Our calendar, reading and chat in one place. Enter the invite code, or open the invite link someone in the group sent you.</p>
-      <label class="field"><span>Invite code</span>
+      <label class="field"><span>Invite or device code</span>
         <input id="join-code" class="codeinput" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
       </label>
       <p id="join-msg" class="form-msg" role="status"></p>
       <button id="btn-join" class="btn btn--primary btn--big btn--wide" type="submit">Join the group</button>
       <button class="btn btn--text js-admin" type="button">Admin sign in</button>
+      <p class="welcome__hint">Already in the group on another device? Open the app there, tap your picture, then <strong>Add another device</strong>, and enter that code here.</p>
     </form>
+  </dialog>
+
+  <!-- One-time code for linking another device -->
+  <dialog id="dialog-device" class="sheet sheet--mini" aria-labelledby="device-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__body">
+      <h2 id="device-title" class="mini__title"></h2>
+      <div class="invite devcode">
+        <strong id="device-code" class="invite__code"></strong>
+        <p id="device-expiry" class="muted"></p>
+      </div>
+      <ol id="device-steps" class="steps"></ol>
+      <p class="muted">Anyone with this code can use the app as <span id="device-who"></span>, so don't post it in chat.</p>
+      <div class="mini__foot">
+        <button id="device-copy" class="btn btn--big" type="button">Copy code</button>
+        <button class="btn btn--big btn--primary" type="button" data-close>Done</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Admin sign in -->
@@ -316,6 +341,7 @@
         <div class="rows">
           <button id="btn-manage-plans" class="row" type="button"><span data-icon="book" data-size="20"></span><span class="row__label">Reading plans</span><span data-icon="right" data-size="18"></span></button>
           <button id="btn-manage-categories" class="row" type="button"><span data-icon="tag" data-size="20"></span><span class="row__label">Categories</span><span data-icon="right" data-size="18"></span></button>
+          <button id="btn-help-device" class="row" type="button"><span data-icon="devices" data-size="20"></span><span class="row__label">Help someone add a device</span><span data-icon="right" data-size="18"></span></button>
           <button id="btn-sign-out" class="row row--danger" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label">Sign out</span></button>
         </div>
       </div>
@@ -406,6 +432,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=25"></script>
+  <script type="module" src="app.js?v=26"></script>
 </body>
 </html>

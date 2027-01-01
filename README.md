@@ -156,6 +156,19 @@ Paste `supabase/functions/send-reminders/index.ts`, deploy, and turn off JWT
 verification. It uses the `VAPID_*` secrets from step 7. Then run
 `supabase/14_reminder_schedule.sql`. **Admin** in the app shows when it last ran.
 
+### 14. One person on several devices
+Run `supabase/16_devices.sql` after every earlier script, before deploying the app
+version that uses it. Re-run it after re-running any earlier script.
+
+- **Add a device:** on one already in use, tap your picture → **Add another device**.
+  Enter the code on the new one. Codes work once, for 15 minutes.
+- **Combine duplicates:** same steps. Show the code on the device whose name you want
+  to keep, and enter it on the other. Everything moves over; this can't be undone.
+- **Lost the only device, or can't get at the old one:** an admin opens **Admin → Help
+  someone add a device**, picks the person, and sends them the code (good for a day).
+- **Admins:** signing in by email where you already have a name offers to join the two.
+  Linking never makes a device an admin; that still takes the email sign-in.
+
 ---
 
 ## Local development
