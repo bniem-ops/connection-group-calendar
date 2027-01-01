@@ -245,6 +245,22 @@
     <div id="event-scroll" class="sheet__scroll"></div>
   </dialog>
 
+  <!-- Group invite code (shown until this device has joined) -->
+  <dialog id="dialog-join" class="dialog">
+    <form id="form-join" method="dialog">
+      <div class="dialog__head"><h3>Join the group</h3></div>
+      <p class="muted">This app is just for our group. Enter the invite code, or ask someone in the group for the invite link.</p>
+      <label class="field"><span>Invite code</span>
+        <input id="join-code" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" required />
+      </label>
+      <p id="join-msg" class="form-msg" role="status"></p>
+      <div class="dialog__foot">
+        <button class="linkbtn linkbtn--faint js-admin" type="button">Admin</button>
+        <button id="btn-join" class="btn btn--primary" type="submit">Join</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Admin sign in -->
   <dialog id="dialog-auth" class="dialog">
     <form id="form-auth" method="dialog">
@@ -265,6 +281,14 @@
       <div id="auth-signed-in" hidden>
         <p>Signed in as <strong id="auth-who"></strong>.</p>
         <p id="auth-admin-note" class="muted"></p>
+        <div id="invite-box" hidden>
+          <p class="kicker">Group invite code</p>
+          <p><strong id="invite-code"></strong></p>
+          <div class="dialog__foot">
+            <button id="btn-copy-invite" class="btn" type="button">Copy invite link</button>
+            <button id="btn-new-invite" class="btn" type="button">New code</button>
+          </div>
+        </div>
         <div class="dialog__foot">
           <button id="btn-manage-categories" class="btn" type="button">Categories</button>
           <button id="btn-sign-out" class="btn" type="button">Sign out</button>

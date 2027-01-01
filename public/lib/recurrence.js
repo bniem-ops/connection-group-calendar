@@ -1,12 +1,9 @@
 // Expand events (one-off or recurring) into concrete occurrences within a range.
-// Shared shape with scripts/send-reminders.mjs (kept deliberately similar).
+// The recurrence maths itself is shared with the reminder job (expand.js).
 
-import { RRule, rrulestr } from "https://esm.sh/rrule@2.8.1";
+import { RRule, rrulestr } from "../vendor/rrule.js";
+import { recurringStarts } from "./expand.js";
 import { ymd } from "./tz.js";
-
-function toICSUTC(date) {
-  return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-}
 
 // event: row from `events`, with optional `exceptions` array attached.
 // Returns [{ event, start: Date, end: Date|null, date: "YYYY-MM-DD", recurring: bool }]
@@ -21,19 +18,12 @@ export function expandEvent(event, rangeStart, rangeEnd) {
   if (!event.rrule) {
     if (start < rangeEnd && new Date(+start + durationMs) >= rangeStart) starts = [start];
   } else {
-    let rule;
     try {
-      rule = rrulestr(`DTSTART:${toICSUTC(start)}\nRRULE:${event.rrule}`);
+      starts = recurringStarts(event, rangeStart, rangeEnd, rrulestr);
     } catch (e) {
       console.warn("[recurrence] bad rrule for event", event.id, e);
       return [];
     }
-    let until = rangeEnd;
-    if (event.recurrence_end) {
-      const re = new Date(`${event.recurrence_end}T23:59:59Z`);
-      if (re < until) until = re;
-    }
-    starts = rule.between(rangeStart, until, true);
   }
 
   const out = [];

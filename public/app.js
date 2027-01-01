@@ -31,6 +31,9 @@ import {
   pushSupported, getStatus as pushStatus, subscribe as pushSubscribe,
   unsubscribe as pushUnsubscribe,
 } from "./lib/push.js";
+import {
+  hasGroupAccess, joinGroup, fetchInviteCode, newInviteCode, inviteLink, takeCodeFromUrl,
+} from "./lib/access.js";
 import { fieldsToInstant, ymd, zonedParts, formatTime } from "./lib/tz.js";
 
 const $ = (s) => document.querySelector(s);
@@ -1693,7 +1696,7 @@ function renderMsg(m) {
     del.type = "button";
     del.onclick = async () => {
       if (!confirm("Delete this message?")) return;
-      try { await removeMessage(m.id); m.deleted_at = new Date().toISOString(); renderChatLog(); }
+      try { await removeMessage(m.id); m.deleted_at = new Date().toISOString(); m.body = "[removed]"; renderChatLog(); }
       catch (e) { alert(friendly(e)); }
     };
     meta.appendChild(del);
@@ -1757,7 +1760,8 @@ async function markReadNow() {
 async function loadChat() {
   try {
     const [msgs, me] = await Promise.all([fetchMessages(150), fetchMe(state.myUserId)]);
-    state.chat.msgs = msgs;
+    // Keep anything still sending or failed; the server doesn't have it.
+    state.chat.msgs = [...msgs, ...state.chat.msgs.filter((m) => m._pending || m._failed)];
     state.chat.loaded = true;
     if (me) { state.chat.muted = !!me.chat_muted; state.chat.lastReadAt = me.last_read_at; }
     await reloadReax();
@@ -2125,7 +2129,17 @@ function openComposer(mode, ev, prefillDate) {
   $("#f-freq").value = rr.freq;
   $("#f-interval").value = rr.interval;
   $("#f-until").value = ev && ev.recurrence_end ? ev.recurrence_end : "";
-  $("#f-remind").value = ev ? remindValue(ev.reminders) : "1440";
+  // The picker holds one reminder; offer to keep several rather than drop them.
+  $("#f-remind").querySelector('[value="keep"]')?.remove();
+  state.composer.keepReminders = null;
+  const offsets = ((ev && ev.reminders) || []).map((r) => r.offset_minutes);
+  if (offsets.length > 1 || (offsets.length === 1 && remindValue(ev.reminders) !== String(offsets[0]))) {
+    const keep = el("option", null, offsets.map(minutesToText).join(" and "));
+    keep.value = "keep";
+    $("#f-remind").prepend(keep);
+    state.composer.keepReminders = offsets;
+  }
+  $("#f-remind").value = state.composer.keepReminders ? "keep" : ev ? remindValue(ev.reminders) : "1440";
   $("#f-rsvp").checked = ev ? ev.asks_rsvp !== false : true;
   $("#f-bring").checked = ev ? !!ev.collects_bring_list : false;
   $("#f-signup").checked = ev ? !!ev.signup_label : false;
@@ -2195,15 +2209,18 @@ async function saveComposer() {
     signup_slots: Math.max(1, Number($("#f-signup-slots").value) || 2),
     rrule: buildRRule({ freq: $("#f-freq").value, interval: $("#f-interval").value }),
     recurrence_end: $("#f-freq").value && $("#f-until").value ? $("#f-until").value : null,
-    reminders: remind ? [Number(remind)] : [],
+    reminders: remind === "keep" ? state.composer.keepReminders : remind ? [Number(remind)] : [],
     created_by: state.myUserId,   // stripped on update by saveEvent()
   };
 
   $("#btn-save-event").disabled = true;
   try {
-    await saveEvent(payload, state.composer.eventId);
+    const dropped = await saveEvent(payload, state.composer.eventId);
     closeComposer(true);
     await loadData();
+    if (payload.signup_label && dropped.includes("signup_label")) {
+      alert("Event saved, but the sign-up sheet isn't set up on the server yet, so it wasn't turned on.");
+    }
   } catch (e) { fail(friendly(e)); }
   finally { $("#btn-save-event").disabled = false; }
 }
@@ -2285,6 +2302,7 @@ async function refreshAuthUI() {
   }
   $$(".js-admin").forEach((b) => { b.textContent = state.isAdmin ? "Admin ✓" : "Admin"; });
   document.body.classList.toggle("admin", state.isAdmin);
+  await refreshInviteBox();
 }
 async function computeIsAdmin() {
   if (!isEmailUser(state.session)) { state.isAdmin = false; return; }
@@ -2327,8 +2345,73 @@ function openDeepLinkedEvent() {
   if (!id) return;
   const ev = state.events.find((e) => e.id === id);
   if (!ev) return;
+  // Reminders name the date. Without one, a series opens at its next occurrence.
+  const want = new URLSearchParams(location.search).get("date");
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(want || "");
+  const from = fieldsToInstant(valid ? want : state.todayStr, "00:00");
+  const occs = ev.rrule ? expandAll([ev], from, new Date(+from + 400 * 86400000)) : [];
+  const occ = valid ? occs.find((o) => o.date === want) : occs[0];
+  if (occ) { openEvent(occ); return; }
   const start = new Date(ev.starts_at);
   openEvent({ event: ev, start, end: ev.ends_at ? new Date(ev.ends_at) : null, date: ymd(start), recurring: !!ev.rrule });
+}
+
+// ---------- coming back to the app ----------
+// An installed app can sit in the background for days, so catch up on return.
+let lastRefresh = 0;
+async function refreshOnReturn(onlyIfNewDay) {
+  if (!lastRefresh || document.visibilityState !== "visible") return;
+  const today = ymd(new Date());
+  const old = state.todayStr;
+  if (today === old && (onlyIfNewDay || Date.now() - lastRefresh < 60000)) return;
+  lastRefresh = Date.now();
+  if (today !== old) {
+    state.todayStr = today;
+    if (state.selectedDate === old) {
+      state.selectedDate = today;
+      const [y, m] = today.split("-").map(Number);
+      state.visible = { year: y, month: m };
+    }
+    if (state.reading.date === old) state.reading.date = today;
+  }
+  await loadData();
+  if (state.activeTab === "reading") renderReading();
+  if (state.chat.loaded) await loadChat(); else await probeUnread();
+}
+
+// ---------- group invite code ----------
+// Resolves once this session may read the group's data.
+async function ensureGroupAccess() {
+  const linkCode = takeCodeFromUrl();
+  if (await hasGroupAccess()) return;
+  const dlg = $("#dialog-join");
+  let joined = false;
+  await new Promise((resolve) => {
+    const tryCode = async (code) => {
+      const msg = $("#join-msg");
+      msg.textContent = "Checking...";
+      $("#btn-join").disabled = true;
+      try {
+        const res = await joinGroup(code);
+        if (res === "ok") { joined = true; dlg.close(); resolve(); return; }
+        msg.textContent = res === "wait"
+          ? "Too many wrong codes just now. Try again in 10 minutes."
+          : "That code isn't right. Check it and try again.";
+      } catch (e) { msg.textContent = friendly(e); }
+      finally { $("#btn-join").disabled = false; }
+    };
+    // Browsers let a second Escape close a dialog regardless, so reopen it.
+    dlg.addEventListener("cancel", (e) => e.preventDefault());
+    dlg.addEventListener("close", () => { if (!joined) dlg.showModal(); });
+    $("#form-join").addEventListener("submit", (e) => { e.preventDefault(); tryCode($("#join-code").value); });
+    dlg.showModal();
+    if (linkCode) { $("#join-code").value = linkCode; tryCode(linkCode); }
+  });
+}
+async function refreshInviteBox() {
+  const code = state.isAdmin ? await fetchInviteCode() : null;
+  $("#invite-box").hidden = !code;
+  $("#invite-code").textContent = code || "";
 }
 
 // ---------- init ----------
@@ -2364,7 +2447,7 @@ async function init() {
   // month nav
   $("#btn-prev").onclick = () => goMonth(-1);
   $("#btn-next").onclick = () => goMonth(1);
-  $("#btn-today").onclick = () => { state.visible = { year: ty, month: tm }; state.selectedDate = state.todayStr; state.focusedKey = null; renderAll(); };
+  $("#btn-today").onclick = () => { const [y, m] = state.todayStr.split("-").map(Number); state.visible = { year: y, month: m }; state.selectedDate = state.todayStr; state.focusedKey = null; renderAll(); };
 
   // grid swipe (mobile) -> month change
   let tx = 0, ty0 = 0;
@@ -2456,7 +2539,17 @@ async function init() {
     try { await sendMagicLink(email); $("#auth-msg").textContent = "Check your email for the sign-in link."; }
     catch (e) { $("#auth-msg").textContent = friendly(e); }
   };
-  $("#btn-sign-out").onclick = async () => { await signOut(); $("#dialog-auth").close(); };
+  $("#btn-sign-out").onclick = async () => { await signOut(); location.reload(); };   // reload starts a fresh member session
+  $("#btn-copy-invite").onclick = async () => {
+    const link = inviteLink($("#invite-code").textContent);
+    try { await navigator.clipboard.writeText(link); $("#btn-copy-invite").textContent = "Copied"; }
+    catch { prompt("Copy this link:", link); }
+  };
+  $("#btn-new-invite").onclick = async () => {
+    if (!confirm("Make a new code? The old code and link stop working. Everyone already in stays in.")) return;
+    try { $("#invite-code").textContent = await newInviteCode(); $("#btn-copy-invite").textContent = "Copy invite link"; }
+    catch (e) { alert(friendly(e)); }
+  };
   $("#btn-manage-categories").onclick = () => { $("#dialog-auth").close(); openCategories(); };
 
   // name dialog
@@ -2487,8 +2580,13 @@ async function init() {
   const mq = matchMedia("(min-width: 1100px)");
   mq.addEventListener("change", () => setTab(state.activeTab));
 
+  await ensureGroupAccess();
   await loadData();
   openDeepLinkedEvent();
+  lastRefresh = Date.now();
+  document.addEventListener("visibilitychange", () => refreshOnReturn(false));
+  window.addEventListener("focus", () => refreshOnReturn(false));
+  setInterval(() => refreshOnReturn(true), 60000);
 
   // chat: passive unread badge + live subscription for the session
   probeUnread();

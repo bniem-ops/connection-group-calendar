@@ -66,7 +66,7 @@ export async function editMessage(id, body) {
 export async function removeMessage(id) {
   const { error } = await supabase
     .from("messages")
-    .update({ deleted_at: new Date().toISOString() })
+    .update({ deleted_at: new Date().toISOString(), body: "[removed]" })
     .eq("id", id);
   if (error) throw error;
 }

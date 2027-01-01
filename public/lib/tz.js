@@ -19,8 +19,10 @@ function zoneOffsetMs(date, tz) {
 // Wall-clock (y, m, d, h, min) in GROUP_TIMEZONE -> real Date (UTC instant).
 export function zonedTimeToInstant(y, m, d, h = 0, min = 0, tz = GROUP_TIMEZONE) {
   const guess = new Date(Date.UTC(y, m - 1, d, h, min));
-  // One correction pass is exact except inside a DST transition hour.
-  return new Date(guess.getTime() - zoneOffsetMs(guess, tz));
+  // The second pass matters for the few hours around a clock change, when the
+  // first guess sits on the other side of it.
+  const first = new Date(guess.getTime() - zoneOffsetMs(guess, tz));
+  return new Date(guess.getTime() - zoneOffsetMs(first, tz));
 }
 
 // "YYYY-MM-DD" + "HH:MM" (either may be empty) -> Date, interpreted in the zone.

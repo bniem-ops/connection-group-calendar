@@ -134,7 +134,14 @@ open. Admins can also assign a name directly (no app account needed) — see
 the SQL file's header for the back-fill snippet if you already have a
 schedule worked out.
 
-### 11. (Optional) Reading plan + reactions
+### 11. Group invite code
+Run `supabase/13_group_access.sql` after every other numbered script, once the
+app is deployed. New devices must then enter the invite code (or open the invite
+link) before they can read anything; people already using the app keep access.
+The script's result shows the code. Admins can also copy the link or change the
+code from **Admin** in the app.
+
+### 12. (Optional) Reading plan + reactions
 Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first). Reading has
 its own **Reading** tab with a "Today" and a "The plan" sub-tab, per-week and
 per-member streak strips (all computed client-side), and the same emoji
@@ -161,6 +168,8 @@ node --env-file=.env.local scripts/send-reminders.mjs
 | Command | What it does |
 |---|---|
 | `npm run serve` | Serve `public/` locally |
+| `npm test` | Date and invite-code tests (no Supabase project needed) |
+| `npm run build:vendor` | Rebuild `public/vendor/` after upgrading supabase-js or rrule |
 | `npm run gen:vapid` | Regenerate VAPID keys (writes `SECRETS.local.txt`) |
 | `npm run gen:icons` | Rebuild PNG icons from `public/icons/icon.svg` |
 | `npm run send:reminders` | Run the reminder job once (needs env vars) |
@@ -188,7 +197,5 @@ See `docs/architecture.md` for the full list. The main ones:
   delivery is best-effort.
 - **Reminder timing is coarse** (~±15 min) because cron runs every 15 min. Use
   offsets like "1 day" / "1 hour", not "at start".
-- **Recurring events can shift by an hour across a daylight-saving change.** An
-  admin can nudge the affected series if it matters.
 - You can **cancel** a single occurrence of a recurring event ("Skip this date"),
   but not edit just one occurrence — edit the whole series or delete + recreate.

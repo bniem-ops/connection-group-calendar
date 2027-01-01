@@ -8,11 +8,17 @@
     "serve": "node scripts/dev-server.mjs",
     "gen:vapid": "node scripts/generate-vapid.mjs",
     "gen:icons": "node scripts/make-icons.mjs",
-    "send:reminders": "node scripts/send-reminders.mjs"
+    "send:reminders": "node scripts/send-reminders.mjs",
+    "build:vendor": "node scripts/build-vendor.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
     "rrule": "^2.8.1",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "esbuild": "0.28.2"
   }
 }

@@ -57,10 +57,25 @@ export async function subscribe() {
     });
   }
 
+  let error = await saveSubscription(session.user.id, sub);
+  if (error) {
+    // The saved row belongs to an earlier identity on this device (e.g. before
+    // signing in as admin). A fresh subscription gets its own row.
+    await sub.unsubscribe().catch(() => {});
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    });
+    error = await saveSubscription(session.user.id, sub);
+  }
+  if (error) throw error;
+}
+
+async function saveSubscription(userId, sub) {
   const json = sub.toJSON();
   const { error } = await supabase.from("push_subscriptions").upsert(
     {
-      user_id: session.user.id,
+      user_id: userId,
       endpoint: json.endpoint,
       p256dh: json.keys.p256dh,
       auth: json.keys.auth,
@@ -69,7 +84,7 @@ export async function subscribe() {
     },
     { onConflict: "endpoint" }
   );
-  if (error) throw error;
+  return error;
 }
 
 export async function unsubscribe() {

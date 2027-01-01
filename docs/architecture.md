@@ -46,7 +46,7 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
    │ month grid, dialogs       │ ◀─────────── │   reminders, exceptions,     │
    │ service worker (offline+  │              │   push_subscriptions, log,   │
    │   push)                   │              │   admins                     │
-   │ Supabase JS (esm.sh CDN)  │              │ Auth: magic link + anon      │
+   │ Supabase JS (vendored)    │              │ Auth: magic link + anon      │
    └───────────────────────────┘              │ RLS on every table           │
                                               └──────────────────────────────┘
    GitHub Actions (cron */15)                         ▲
@@ -58,7 +58,7 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
    └───────────────────────────┘
 ```
 
-- Frontend imports `@supabase/supabase-js` and `rrule` from `esm.sh` at runtime —
+- Frontend imports `@supabase/supabase-js` and `rrule` from `public/vendor/` —
   no bundler. The service worker precaches the shell so it opens offline (data
   still needs network).
 - The reminder job is plain Node, uses the **service role key** (bypasses RLS),
@@ -81,6 +81,10 @@ Times are stored as `timestamptz` (UTC instants). The app treats them as
 wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 
 ## 7. Security model
+
+- After `13_group_access.sql`, every table below also requires group access
+  (`has_group_access()`), granted by entering the invite code. "Public" here then
+  means "anyone in the group".
 
 - Anon key ships in the client (by design). RLS is the protection.
 - Public `SELECT` on `categories`, `events`, `event_reminders`, `event_exceptions`.
@@ -112,14 +116,8 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
   grants permission (iOS 16.4+). Delivery is best-effort, not guaranteed/instant.
 - **Reminder precision ≈ ±15 min** — cron granularity. The sender also has a
   90-minute look-back so a skipped run still fires (late), deduped by the log.
-- **DST drift**: a recurring series is expanded from a stored UTC instant, so an
-  occurrence can land an hour off across a daylight-saving boundary. Acceptable
-  for a group calendar; an admin can adjust the series. Proper fix: store local
-  wall time + expand in `GROUP_TIMEZONE`.
 - **No delete-safety for categories**: deleting a category just nulls the label on
   its events (FK `on delete set null`).
-- **esm.sh dependency**: first load needs network to fetch the two CDN modules;
-  after that the service worker serves the app shell offline (not the CDN modules).
 - **Concurrent admin edits**: last write wins; no locking.
 
 ## 10. Build sequence (status)
