@@ -228,9 +228,37 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .cell--out .cell__num { color: var(--muted); opacity: 0.55; }
 .cell--today .cell__num { color: var(--accent); font-weight: 700; box-shadow: inset 0 0 0 1.5px var(--brass); }
 .cell--sel .cell__num { background: var(--accent); color: var(--on-accent); font-weight: 700; opacity: 1; box-shadow: none; }
-.cell__dots { display: flex; gap: 3px; margin-top: 1px; height: 6px; }
-.cell__dots i { width: 6px; height: 6px; border-radius: 50%; }
+.cell__dots { display: flex; gap: 3px; margin-top: 1px; height: 8px; }
+.cell__dots i { width: 8px; height: 8px; border-radius: 50%; }
 .cell--out .cell__dots { opacity: 0.5; }
+
+/* The color key under the month. Tapping one filters to it. */
+.catkeys { display: flex; flex-wrap: wrap; gap: 0 2px; margin: 6px 2px 0; padding-top: 4px; border-top: 1px solid var(--line); }
+.catkey { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 8px; border-radius: 10px; font-size: 13px; font-weight: 500; }
+.catkey::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--cat); flex: none; }
+.catkey[aria-pressed="true"] { background: var(--sunk); font-weight: 600; }
+.catkeys.is-filtered .catkey[aria-pressed="false"] { opacity: 0.55; }
+.catkey--all { color: var(--accent); font-weight: 600; }
+.catkey--all::before { display: none; }
+
+/* ---------- next up ---------- */
+.upnext-host { margin-bottom: 14px; }
+.upnext-host .skel { height: 230px; }
+.upnext { padding: 14px 16px; }
+.upnext__kicker { font-size: 14px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.upnext .catlabel { min-width: 0; }
+.upnext__title { display: block; font: 600 27px/1.12 var(--display); margin-top: 6px; overflow-wrap: anywhere; }
+.upnext__when { display: block; font-size: 15px; font-weight: 600; margin-top: 5px; }
+.upnext .daycard__loc { margin-top: 3px; }
+.upnext__loc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upnext .rsvp { margin-top: 12px; }
+.upnext .who { margin-top: 11px; }
+.upnext .who .sub { margin: 0; }
+.snackline { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.snackline > .ico { color: var(--accent); }
+.snackline__mid { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.snackline small { display: block; font-size: 13.5px; font-weight: 400; color: var(--muted); }
+.snackline .btn { flex: none; background: var(--accent-soft); color: var(--accent); }
 
 /* ---------- the selected day ---------- */
 .daysection { padding-top: 20px; }
@@ -595,6 +623,10 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .welcome__text { color: var(--muted); font-size: 16px; margin: 10px 0 26px; }
 .welcome .field, .welcome .form-msg { width: 100%; }
 .welcome .btn--text { margin-top: 10px; }
+.welcome .btn--text + .btn--text { margin-top: 0; }
+.welcome__steps { text-align: left; font-size: 16px; }
+.welcome__code { width: 100%; margin-bottom: 8px; }
+.welcome__code .muted { margin: 6px 0 12px; }
 .welcome__hint { color: var(--muted); font-size: 14px; margin-top: 14px; }
 .field .codeinput { text-align: center; font-size: 22px; font-weight: 600; letter-spacing: 0.08em; min-height: 58px; text-transform: uppercase; }
 
