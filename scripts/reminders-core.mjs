@@ -2,7 +2,7 @@
 // (scripts/reminders-function.js) and the manual runner (send-reminders.mjs).
 
 import { rrulestr } from "../public/vendor/rrule.js";
-import { recurringStarts } from "../public/lib/expand.js";
+import { occurrencesOf } from "../public/lib/expand.js";
 import { APP_URL, GROUP_TIMEZONE } from "../public/config.js";
 
 const LOOKBACK_MS = 90 * 60 * 1000; // catch reminders missed by a skipped run
@@ -20,24 +20,12 @@ const timeInTz = (d) =>
   }).format(d);
 
 function expand(event, rangeStart, rangeEnd) {
-  const start = new Date(event.starts_at);
-  const cancelled = new Set(
-    (event.exceptions || []).filter((x) => x.status === "cancelled").map((x) => x.occurrence_date)
-  );
-  let starts = [];
-  if (!event.rrule) {
-    if (start >= rangeStart && start < rangeEnd) starts = [start];
-  } else {
-    try {
-      starts = recurringStarts(event, rangeStart, rangeEnd, rrulestr);
-    } catch (e) {
-      console.warn("bad rrule", event.id, e.message);
-      return [];
-    }
+  try {
+    return occurrencesOf(event, rangeStart, rangeEnd, rrulestr);
+  } catch (e) {
+    console.warn("bad rrule", event.id, e.message);
+    return [];
   }
-  return starts
-    .map((s) => ({ start: s, date: ymdInTz(s) }))
-    .filter((o) => !cancelled.has(o.date));
 }
 
 // db: Supabase client with the service role. send(subscription, payload): Web Push.
@@ -102,10 +90,10 @@ export async function runReminders({ db, send, now = new Date() }) {
   for (const item of due) {
     const { ev, occ, offset, key } = item;
     const body = ev.all_day
-      ? `${ymdInTz(occ.start)}${ev.location ? " · " + ev.location : ""}`
-      : `${timeInTz(occ.start)}${ev.location ? " · " + ev.location : ""}`;
+      ? `${ymdInTz(occ.start)}${occ.location ? " · " + occ.location : ""}`
+      : `${timeInTz(occ.start)}${occ.location ? " · " + occ.location : ""}`;
     const payload = JSON.stringify({
-      title: ev.title,
+      title: occ.title,
       body,
       url: `${String(APP_URL).replace(/\/$/, "")}/?event=${ev.id}&date=${occ.date}`,
       tag: key,
@@ -142,7 +130,7 @@ export async function runReminders({ db, send, now = new Date() }) {
     // Nobody got it and it may work next time: let the next run try again.
     if (!ok && retryable) await db.from("notification_log").delete().match(claim);
     else sentCount++;
-    console.log(`sent "${ev.title}" (${occ.date}, ${offset}m) to ${ok}/${subs.length}`);
+    console.log(`sent "${occ.title}" (${occ.date}, ${offset}m) to ${ok}/${subs.length}`);
   }
 
   if (deadEndpoints.size) {

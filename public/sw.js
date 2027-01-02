@@ -26,6 +26,8 @@ const SHELL = [
   "./vendor/supabase-js.js",
   "./vendor/rrule.js",
   "./lib/events.js",
+  "./lib/ics.js",
+  "./lib/feed.js",
   "./lib/auth.js",
   "./lib/push.js",
   "./lib/calendar.js",

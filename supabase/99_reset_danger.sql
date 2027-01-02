@@ -4,6 +4,7 @@
 -- bucket first, in the dashboard under Storage.
 
 select cron.unschedule(jobname) from cron.job where jobname in ('send-reminders', 'trim-cron-history');
+drop table if exists calendar_links     cascade;
 drop table if exists link_codes         cascade;
 drop table if exists linked_devices     cascade;
 drop table if exists reminder_secret    cascade;
@@ -28,6 +29,9 @@ drop table if exists event_reminders    cascade;
 drop table if exists events             cascade;
 drop table if exists categories         cascade;
 drop table if exists admins             cascade;
+drop function if exists calendar_link(boolean) cascade;
+drop function if exists calendar_feed(text) cascade;
+drop function if exists reset_moved_reminders() cascade;
 drop function if exists link_device(text, boolean, text) cascade;
 drop function if exists merge_person(uuid, uuid) cascade;
 drop function if exists on_access_given() cascade;

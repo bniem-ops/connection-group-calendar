@@ -1,53 +1,33 @@
 // Expand events (one-off or recurring) into concrete occurrences within a range.
-// The recurrence maths itself is shared with the reminder job (expand.js).
+// The maths itself is shared with the reminder job and calendar feed (expand.js).
 
 import { RRule, rrulestr } from "../vendor/rrule.js";
-import { recurringStarts } from "./expand.js";
+import { occurrencesOf, usualStart } from "./expand.js";
 import { ymd } from "./tz.js";
 
 // event: row from `events`, with optional `exceptions` array attached.
-// Returns [{ event, start: Date, end: Date|null, date: "YYYY-MM-DD", recurring: bool }]
+// See occurrencesOf() for what an occurrence looks like.
 export function expandEvent(event, rangeStart, rangeEnd) {
-  const start = new Date(event.starts_at);
-  const durationMs = event.ends_at ? new Date(event.ends_at) - start : 0;
-  const exceptions = new Map(
-    (event.exceptions || []).map((x) => [x.occurrence_date, x])
-  );
-
-  let starts = [];
-  if (!event.rrule) {
-    if (start < rangeEnd && new Date(+start + durationMs) >= rangeStart) starts = [start];
-  } else {
-    try {
-      starts = recurringStarts(event, rangeStart, rangeEnd, rrulestr);
-    } catch (e) {
-      console.warn("[recurrence] bad rrule for event", event.id, e);
-      return [];
-    }
+  try {
+    return occurrencesOf(event, rangeStart, rangeEnd, rrulestr);
+  } catch (e) {
+    console.warn("[recurrence] bad rrule for event", event.id, e);
+    return [];
   }
+}
 
-  const out = [];
-  for (const s of starts) {
-    const date = ymd(s);
-    const ex = exceptions.get(date);
-    if (ex && ex.status === "cancelled") continue;
-    let st = s;
-    let en = durationMs ? new Date(+s + durationMs) : null;
-    if (ex && ex.status === "modified") {
-      if (ex.override_starts_at) st = new Date(ex.override_starts_at);
-      if (ex.override_ends_at) en = new Date(ex.override_ends_at);
-    }
-    out.push({
-      event,
-      start: st,
-      end: en,
-      date,
-      recurring: !!event.rrule,
-      overrideTitle: ex && ex.status === "modified" ? ex.override_title : null,
-      overrideLocation: ex && ex.status === "modified" ? ex.override_location : null,
-    });
-  }
-  return out;
+// One occurrence by the date its series gives it (o.date), wherever it has been
+// moved to. null if it was skipped or the series has nothing that day.
+export function occurrenceOn(event, date) {
+  const x = (event.exceptions || []).find((e) => e.occurrence_date === date);
+  const at = x && x.override_starts_at ? new Date(x.override_starts_at) : usualTimeOn(event, date);
+  return (at && expandEvent(event, at, new Date(+at + 1)).find((o) => o.date === date)) || null;
+}
+
+// The start time the series gives this date, ignoring changes to it. null if none.
+export function usualTimeOn(event, date) {
+  if (!event.rrule) { const s = new Date(event.starts_at); return ymd(s) === date ? s : null; }
+  try { return usualStart(event, date, rrulestr); } catch { return null; }
 }
 
 export function expandAll(events, rangeStart, rangeEnd) {

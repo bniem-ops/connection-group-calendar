@@ -48,11 +48,27 @@ test("retries a failed send, but not once the event has started", async () => {
   assert.equal(await runReminders({ db, now: new Date("2026-11-11T00:01:00Z"), send: async () => {} }), 0);
   assert.equal(await runReminders({ db, now, send: async () => {} }), 1);
 });
-test("the deployable function is up to date with its source", async () => {
+test("a moved date reminds at its new time; a skipped one doesn't", async () => {
+  const data = world(), db = fakeDb(data), sent = [];
+  data.event_exceptions = [
+    { event_id: "e1", occurrence_date: "2026-11-10", status: "modified", override_title: "Party", override_location: "Church", override_starts_at: "2026-11-12T23:00:00Z", override_ends_at: null },
+    { event_id: "e1", occurrence_date: "2026-11-17", status: "cancelled" },
+  ];
+  const at = (now) => runReminders({ db, send: async (_, p) => { sent.push(JSON.parse(p)); }, now: new Date(now) });
+  assert.equal(await at("2026-11-10T23:00:00Z"), 0, "old time");
+  assert.equal(await at("2026-11-12T22:00:00Z"), 1, "new time");
+  assert.equal(await at("2026-11-17T23:00:00Z"), 0, "skipped");
+  assert.equal(sent[0].title, "Party");
+  assert.match(sent[0].body, /Nov 12.*6:00.*Church/);
+  assert.match(sent[0].url, /date=2026-11-10$/);
+});
+test("the deployable functions are up to date with their source", async () => {
   const { build } = await import("esbuild");
   const root = new URL("../", import.meta.url).pathname;
-  const r = await build({ entryPoints: [`${root}scripts/reminders-function.js`], write: false, bundle: true,
-    format: "esm", platform: "neutral", target: "es2022", external: ["npm:*"] });
-  const file = await readFile(`${root}supabase/functions/send-reminders/index.ts`, "utf8");
-  assert.ok(file.includes(r.outputFiles[0].text.trim().slice(0, 5000)) && file.endsWith(r.outputFiles[0].text.slice(-3000)), "run npm run build:vendor");
+  for (const [name, source] of [["send-reminders", "reminders-function"], ["calendar-feed", "calendar-feed-function"]]) {
+    const r = await build({ entryPoints: [`${root}scripts/${source}.js`], write: false, bundle: true,
+      format: "esm", platform: "neutral", target: "es2022", external: ["npm:*"] });
+    const file = await readFile(`${root}supabase/functions/${name}/index.ts`, "utf8");
+    assert.ok(file.endsWith(r.outputFiles[0].text), `${name}: run npm run build:vendor`);
+  }
 });
