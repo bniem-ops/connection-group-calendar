@@ -97,6 +97,9 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 - A device code lets its holder act as that person until used or expired. Admins can
   make one for anybody, so an admin can act as any member. Codes never carry admin rights.
 
+- After `19_removed_members.sql`, losing access also sets `push_subscriptions.active` to
+  false, and joining again sets it back. Both senders only use active rows.
+
 - Anon key ships in the client (by design). RLS is the protection.
 - Public `SELECT` on `categories`, `events`, `event_reminders`, `event_exceptions`.
 - All writes to those tables require `is_admin()` (email in `admins`).

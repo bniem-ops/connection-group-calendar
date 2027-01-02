@@ -138,6 +138,10 @@ link) before they can read anything; people already using the app keep access.
 The script's result shows the code. Admins can also copy the link or change the
 code from **Admin** (behind your picture, top right) in the app.
 
+To remove someone, change the code, then delete their row from `group_access`. Run
+`supabase/19_removed_members.sql` once (after `16_devices.sql`) so that this also stops
+chat messages and reminders on their devices. Its result lists everyone who has access.
+
 ### 12. Reading plans + reactions
 Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first), then
 `supabase/15_reading_plans.sql` (needs `13_group_access.sql`; run it before
