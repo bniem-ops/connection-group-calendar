@@ -3,17 +3,17 @@
 // each occurrence is capped at events.signup_slots.
 
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./pages.js";
 
 const COLS = "id, event_id, occurrence_date, user_id, display_name, note, created_at";
 
-// Small table - fetch the whole thing, same as RSVPs and readings.
+// The whole sheet, same as RSVPs and readings.
 export async function fetchSignups() {
-  const { data, error } = await supabase
+  return fetchAll(() => supabase
     .from("event_signups")
     .select(COLS)
-    .order("occurrence_date", { ascending: true });
-  if (error) throw error;
-  return data || [];
+    .order("occurrence_date", { ascending: true })
+    .order("id"));
 }
 
 // Claim a slot as yourself.

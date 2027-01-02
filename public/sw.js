@@ -1,7 +1,7 @@
 /* Group Calendar service worker: offline shell cache + Web Push handling. */
 
 // Bump BUILD together with the ?v= numbers in index.html.
-const BUILD = "26";
+const BUILD = "27";
 const CACHE = `gc-shell-v${BUILD}`;
 const SHELL = [
   "./",
@@ -16,6 +16,7 @@ const SHELL = [
   "./fonts/lora-latin-wght-normal.woff2",
   "./fonts/lora-latin-wght-italic.woff2",
   "./lib/ui.js",
+  "./lib/pages.js",
   "./lib/supabase.js",
   "./lib/tz.js",
   "./lib/recurrence.js",

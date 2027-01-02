@@ -2,7 +2,7 @@
 // function send-reminders (see supabase/14_reminder_schedule.sql).
 //
 // Non-secret config comes from public/config.js. Secrets come from env:
-//   SUPABASE_SERVICE_ROLE_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
+//   SUPABASE_SECRET_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
 
 import { createClient } from "@supabase/supabase-js";
 import webpush from "web-push";
@@ -11,13 +11,13 @@ import {
 } from "../public/config.js";
 import { runReminders } from "./reminders-core.mjs";
 
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SERVICE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
 
 function fail(msg) { console.error("ERROR:", msg); process.exit(1); }
 
-if (!SERVICE_KEY) fail("SUPABASE_SERVICE_ROLE_KEY is not set.");
+if (!SERVICE_KEY) fail("SUPABASE_SECRET_KEY is not set.");
 if (!VAPID_PRIVATE_KEY) fail("VAPID_PRIVATE_KEY is not set.");
 if (String(SUPABASE_URL).startsWith("TODO")) fail("public/config.js still has placeholder SUPABASE_URL.");
 if (String(VAPID_PUBLIC_KEY).startsWith("TODO")) fail("public/config.js still has placeholder VAPID_PUBLIC_KEY.");

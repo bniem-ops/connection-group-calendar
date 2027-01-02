@@ -29,7 +29,7 @@ Work top to bottom. Nothing here needs code changes except editing `public/confi
 
 ### 1. Create the Supabase project
 1. supabase.com → New project. Pick a region near the group. Save the DB password.
-2. Project Settings → API. Copy **Project URL** and the **anon public** key.
+2. Project Settings → API. Copy **Project URL** and the **publishable** key (`sb_publishable_…`).
 3. Authentication → Providers → **enable "Anonymous sign-ins"**.
 4. Authentication → URL Configuration → add your future Pages URL (see step 4) and
    `http://localhost:8080` to **Redirect URLs**.
@@ -44,7 +44,7 @@ Supabase → SQL Editor → New query. Run these files in order (paste contents,
 ### 3. Fill in `public/config.js`
 Set these four values and save:
 - `SUPABASE_URL` — from step 1
-- `SUPABASE_ANON_KEY` — from step 1
+- `SUPABASE_ANON_KEY` — the publishable key from step 1
 - `GROUP_TIMEZONE` — e.g. `"America/Chicago"` (all event times are in this zone)
 - `APP_URL` — your Pages URL from step 4, no trailing slash
 
@@ -71,7 +71,7 @@ Supabase Redirect URLs (steps 1 & 3), commit, push again.
 ### 5. Add the reminder job secrets
 GitHub repo → Settings → Secrets and variables → Actions → New repository secret.
 Add three (values are in `SECRETS.local.txt`):
-- `SUPABASE_SERVICE_ROLE_KEY` — Supabase → Project Settings → API → **service_role** key (secret!)
+- `SUPABASE_SECRET_KEY` — Supabase → Project Settings → API Keys → **secret** key (`sb_secret_…`, never share it)
 - `VAPID_PRIVATE_KEY`
 - `VAPID_SUBJECT` — `mailto:youremail@example.com`
 
@@ -169,6 +169,11 @@ version that uses it. Re-run it after re-running any earlier script.
 - **Admins:** signing in by email where you already have a name offers to join the two.
   Linking never makes a device an admin; that still takes the email sign-in.
 
+### 15. Wrong codes only slow down whoever enters them
+Run `supabase/17_join_limit.sql` after `16_devices.sql`, at any time. Before it, 30 wrong
+codes from anyone stopped the whole group from joining for 10 minutes. Re-run it after
+re-running 13 or 16.
+
 ---
 
 ## Local development
@@ -202,7 +207,7 @@ public/                 the app (this is what GitHub Pages serves)
   app.js                wiring / state
   config.js             <-- the only file you edit to configure
   sw.js                 service worker (offline + push)
-  lib/                  supabase, tz, recurrence, events, auth, push, calendar,
+  lib/                  supabase, tz, recurrence, events, pages, auth, push, calendar,
                         ui (icons, sheets, toasts, ask/confirm)
   fonts/                bundled typefaces + licence
   icons/
