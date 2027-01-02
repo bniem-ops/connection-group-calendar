@@ -51,8 +51,9 @@ new groups, and a church-wide admin screen.
 | Chat pushes | `notify-message` sends to every active subscription except the sender's and muted people's | Group B would get group A's messages on their lock screens |
 | App | The header text, app name and time zone are fixed in the code. Saved data on the phone uses one shared key | No notion of a current group |
 
-One gap already matters with a single group: both senders ignore `group_access`, so
-deleting someone's row there does not stop notifications to their phone. Step 4 fixes it.
+With one group, `supabase/19_removed_members.sql` (added just after this plan) turns off
+a removed person's notifications altogether. That is too blunt for someone who is still
+in another group, so step 4 replaces it with a check per group.
 
 ## Recommended design
 
@@ -143,6 +144,7 @@ Done when row counts match before and after, and the current app version still w
 
 - Reminders: send each event only to current members of that event's group.
 - Chat: send only to current members of the message's group, using that group's mute setting.
+- Remove the triggers from script 19, which these checks replace.
 - Put the group in the notification's link, so tapping it opens the right group.
 - Read all rows in pages. Supabase returns at most 1,000 rows per request without any
   warning, and the reminder job reads whole tables. With several groups it would quietly
