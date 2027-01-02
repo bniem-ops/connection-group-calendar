@@ -60,6 +60,7 @@ const state = {
   loaded: false,                    // has anything to show (fresh or cached)
   loadFailed: false,
   linkSent: false,                  // admin sign-in email just sent
+  upNext: "",                       // which event "Next up" shows, and its wording
   justAnswered: null,               // RSVP key to animate on its next render
   agendaCount: 5,                   // rows shown under "Coming up"
 
@@ -73,6 +74,7 @@ const state = {
 
   rsvps: [],
   members: new Map(),
+  membersLoaded: false,             // the list came from the server, not the cache
   rsvpMine: new Map(),
   rsvpCounts: new Map(),
   myUserId: null,
@@ -259,6 +261,7 @@ async function loadRsvpData() {
     ]);
     state.rsvps = rsvps;
     state.members = members;
+    state.membersLoaded = true;
     state.readings = readings;
     state.signups = signups;
     state.plans = plans;
@@ -295,8 +298,10 @@ async function removeSignupRow(r) {
   }
 }
 function refreshSignupViews(eventId) {
+  renderUpNext();
   renderNeedsSnackNudge();
-  if (isDesktop()) renderLeftRail();
+  renderLeftRail();
+  renderWeekRail();
   const dlg = $("#dialog-event");
   if (dlg.open && state.openOcc && state.openOcc.event.id === eventId) openEvent(state.openOcc);
 }
@@ -365,6 +370,8 @@ function renderAll() {
   renderMonthBar();
   renderWeekhead();
   renderGrid(days);
+  renderUpNext();
+  renderCatKey();
   renderDaySection();
   renderDayReadLink();
   renderNeedsSnackNudge();
@@ -461,6 +468,7 @@ function renderGrid(days) {
     cell.addEventListener("click", (e) => {
       if (e.target.closest(".chip, .cell__plus")) return;
       selectDate(d.dateStr);
+      if (!desktop) showDaySection();
     });
     host.appendChild(cell);
   });
@@ -526,6 +534,13 @@ function selectDate(dateStr) {
   if (delta) slideGrid(delta);
   if (!isDesktop()) replay($("#daysection"), "fade");
 }
+// On a phone the day's events can sit below the screen. Scroll just far enough
+// to show them, so the month stays in view.
+function showDaySection() {
+  const box = $("#cal-scroll"), day = $("#daysection").getBoundingClientRect();
+  const hidden = day.top + Math.min(day.height, 240) + 12 - box.getBoundingClientRect().bottom;
+  if (hidden > 0) box.scrollBy({ top: hidden, behavior: SMOOTH });
+}
 // Restart a one-shot CSS animation class.
 function replay(node, cls) {
   node.classList.remove(cls);
@@ -551,6 +566,98 @@ function goMonth(delta) {
 function goToday() {
   if (state.selectedDate === state.todayStr) return;
   selectDate(state.todayStr);
+}
+
+// ---------- what's next ----------
+// The soonest event that isn't over, whatever the category filter says. Birthdays
+// and other all-day entries nobody answers don't push a meeting out of the spot.
+function nextUp() {
+  const now = new Date();
+  const ahead = upcomingOccurrences(0, 400)
+    .filter((o) => o.event.all_day || (o.end || new Date(o.start.getTime() + 2 * 3600000)) > now);
+  return ahead.find((o) => !o.event.all_day || o.event.asks_rsvp) || ahead[0] || null;
+}
+function soonLabel(occ) {
+  if (!occ.event.all_day && occ.start <= new Date()) return "Happening now";
+  if (occ.date === state.todayStr) return !occ.event.all_day && zonedParts(occ.start).hour >= 17 ? "Tonight" : "Today";
+  if (occ.date === addDays(state.todayStr, 1)) return "Tomorrow";
+  const days = Math.round((fieldsToInstant(occ.date, "12:00") - fieldsToInstant(state.todayStr, "12:00")) / 86400000);
+  return days < 14 ? `In ${days} days` : `In ${Math.round(days / 7)} weeks`;
+}
+const upNextStamp = (occ) => (occ ? `${occKey(occ)} ${soonLabel(occ)}` : "");
+
+// Phones: the card above the month. Desktop shows the same event in the right rail.
+function renderUpNext() {
+  const host = $("#upnext");
+  host.innerHTML = "";
+  const occ = state.loaded ? nextUp() : null;
+  state.upNext = upNextStamp(occ);
+  host.hidden = isDesktop() || state.loadFailed || (state.loaded && !occ);
+  if (host.hidden) return;
+  if (!state.loaded) { host.appendChild(el("div", "skel")); return; }
+
+  const ev = occ.event;
+  const card = el("article", "card upnext");
+  const open = btn("daycard__open", "", () => openEvent(occ));
+  const top = el("span", "daycard__top");
+  top.append(el("span", "upnext__kicker", `Next up · ${soonLabel(occ)}`), catLabel(ev.category_id));
+  open.append(top, el("span", "upnext__title", occ.overrideTitle || ev.title),
+    el("span", "upnext__when", `${fmtDate(occ.date, { weekday: "long", month: "short", day: "numeric" })} · ${timeLabel(occ)}`));
+  const loc = occ.overrideLocation || ev.location;
+  if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), el("span", "upnext__loc", loc)); open.appendChild(l); }
+  card.appendChild(open);
+  if (ev.asks_rsvp) {
+    const rc = el("div", "rsvp");
+    renderRsvpControls(rc, occ, "band");
+    const names = el("div", "who");
+    names.dataset.occ = occKey(occ);
+    names.dataset.short = "";
+    card.append(rc, names);
+  }
+  const snack = buildSnackLine(occ);
+  if (snack) card.appendChild(snack);
+  host.appendChild(card);
+  if (ev.asks_rsvp) updateNames(occKey(occ));
+}
+
+// Who has the snack (or whatever the sign-up sheet is for) on this date.
+function buildSnackLine(occ) {
+  const ev = occ.event;
+  if (!ev.signup_label) return null;
+  const rows = (state.signupsByEvent.get(ev.id) || []).filter((r) => r.occurrence_date === occ.date);
+  const mine = rows.some((r) => r.user_id && r.user_id === state.myUserId);
+  const left = Math.max(0, (ev.signup_slots || 2) - rows.length);
+  const canSign = left > 0 && !mine && canStillSignUp(ev, occ.start);
+  if (!rows.length && !canSign) return null;
+  const line = el("div", "snackline");
+  const who = rows.map((r) => {
+    const name = r.user_id && r.user_id === state.myUserId ? "You" : r.display_name || state.members.get(r.user_id) || "Someone";
+    return r.note ? `${name} (${r.note})` : name;
+  });
+  const mid = el("span", "snackline__mid", ev.signup_label);
+  mid.appendChild(el("small", null, [listPhrase(who), canSign ? `${plural(left, "spot")} open` : ""].filter(Boolean).join(" · ")));
+  line.append(icon("basket", 19), mid);
+  if (canSign) line.appendChild(btn("btn btn--small", "Sign up", () => claimSignupFlow(ev, occ.date)));
+  return line;
+}
+
+// Phones: what each dot means, and a tap shows only that kind. The desktop
+// category list does the same job.
+function renderCatKey() {
+  const host = $("#cat-key");
+  host.innerHTML = "";
+  host.hidden = isDesktop() || !state.loaded;
+  if (host.hidden) return;
+  const counts = monthCounts();
+  const rows = [...state.categories, { id: "__none__", name: "Uncategorized" }].filter((c) => counts.get(c.id) || state.shown.has(c.id));
+  host.hidden = !rows.length;
+  for (const c of rows) {
+    const b = setCat(btn("catkey", c.name, () => toggleCategory(c.id)), c.id);
+    b.setAttribute("aria-pressed", state.shown.has(c.id) ? "true" : "false");
+    host.appendChild(b);
+  }
+  host.classList.toggle("is-filtered", state.shown.size > 0);
+  if (state.shown.size) host.appendChild(btn("catkey catkey--all", "Show all", showAllCategories));
 }
 
 // ---------- mobile day section ----------
@@ -608,7 +715,9 @@ function buildDayCard(occ) {
   const note = (ev.description || "").split("\n")[0].trim();
   if (note) open.appendChild(el("span", "daycard__note", note));
   card.appendChild(open);
-  if (ev.asks_rsvp && occ.date >= state.todayStr) {
+  // Today's next event already has its buttons in the card at the top.
+  const onTop = occ.date === state.todayStr && state.upNext.startsWith(`${occKey(occ)} `);
+  if (ev.asks_rsvp && occ.date >= state.todayStr && !onTop) {
     const rc = el("div", "rsvp");
     renderRsvpControls(rc, occ, "strip");
     card.appendChild(rc);
@@ -1494,7 +1603,7 @@ function renderNextUp() {
   host.innerHTML = "";
   if (!state.loaded || isDesktop()) return;
   // Looks past the visible month, so a quiet stretch still shows what's next.
-  const all = upcomingOccurrences(0, 400).filter((o) => o.date > state.todayStr);
+  const all = upcomingOccurrences(0, 400).filter((o) => o.date > state.todayStr && !state.upNext.startsWith(`${occKey(o)} `));
   if (!all.length) return;
   host.appendChild(el("h2", "sect", "Coming up"));
   const box = el("div", "card agenda");
@@ -1510,40 +1619,51 @@ function renderNextUp() {
   }
 }
 
+// Events per category in the visible month, whatever the filter.
+function monthCounts() {
+  const { year, month } = state.visible;
+  const gridDays = monthGridDays(year, month);
+  const from = fieldsToInstant(gridDays[0].dateStr, "00:00");
+  const to = fieldsToInstant(addDays(gridDays[41].dateStr, 1), "00:00");
+  const counts = new Map();
+  for (const o of expandAll(state.events, from, to)) {
+    if (Number(o.date.slice(5, 7)) !== month) continue;
+    const id = o.event.category_id || "__none__";
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  return counts;
+}
+function toggleCategory(id) {
+  if (state.shown.has(id)) state.shown.delete(id); else state.shown.add(id);
+  localStorage.setItem(SHOWN_KEY, JSON.stringify([...state.shown]));
+  renderAll();
+}
+function showAllCategories() {
+  state.shown.clear();
+  localStorage.setItem(SHOWN_KEY, "[]");
+  renderAll();
+}
+
 // ---------- desktop left rail ----------
 function renderLeftRail() {
   if (!isDesktop()) return;
   const rail = $("#cat-rail");
   rail.innerHTML = "";
 
-  // Counts reflect the whole visible month, independent of the active filter.
-  const { year, month } = state.visible;
-  const gridDays = monthGridDays(year, month);
-  const cStart = fieldsToInstant(gridDays[0].dateStr, "00:00");
-  const cEnd = fieldsToInstant(addDays(gridDays[41].dateStr, 1), "00:00");
-  const counts = new Map();
-  for (const o of expandAll(state.events, cStart, cEnd)) {
-    if (Number(o.date.slice(5, 7)) !== month) continue;
-    const id = o.event.category_id || "__none__";
-    counts.set(id, (counts.get(id) || 0) + 1);
-  }
+  const counts = monthCounts();
   const rows = state.categories.map((c) => ({ id: c.id, name: c.name }));
   if (counts.get("__none__") || state.shown.has("__none__")) rows.push({ id: "__none__", name: "Uncategorized" });
 
   const filtering = state.shown.size > 0;
   rail.classList.toggle("cat-rail--filtered", filtering);
   for (const r of rows) {
-    const row = setCat(btn("cat-row", r.name, () => {
-      if (state.shown.has(r.id)) state.shown.delete(r.id); else state.shown.add(r.id);
-      localStorage.setItem(SHOWN_KEY, JSON.stringify([...state.shown]));
-      renderAll();
-    }), r.id);
+    const row = setCat(btn("cat-row", r.name, () => toggleCategory(r.id)), r.id);
     row.setAttribute("aria-pressed", state.shown.has(r.id) ? "true" : "false");
     row.appendChild(el("span", "cnt", String(counts.get(r.id) || 0)));
     rail.appendChild(row);
   }
   if (filtering) {
-    rail.appendChild(btn("linkbtn cat-clear", "Show all", () => { state.shown.clear(); localStorage.setItem(SHOWN_KEY, "[]"); renderAll(); }));
+    rail.appendChild(btn("linkbtn cat-clear", "Show all", showAllCategories));
   }
 
   const needs = $("#needs-you");
@@ -1586,17 +1706,20 @@ function renderWeekRail() {
 
   const md = { month: "short", day: "numeric" };
   const thisWeek = wk.days.includes(state.todayStr);
-  rail.append(el("h2", "weekrail__title", thisWeek ? "This week" : `Week of ${fmtDate(wk.startStr, md)}`),
+  // Until you pick a day or an event, this is "Next up".
+  const next = state.loaded && !state.focusedKey && state.selectedDate === state.todayStr ? nextUp() : null;
+  if (next) rail.append(el("h2", "weekrail__title", "Next up"), el("p", "weekrail__span", soonLabel(next)));
+  else rail.append(el("h2", "weekrail__title", thisWeek ? "This week" : `Week of ${fmtDate(wk.startStr, md)}`),
     el("p", "weekrail__span", `${fmtDate(wk.startStr, md)} – ${fmtDate(wk.endStr, md)}`));
 
   if (!state.loaded) { const s = el("div", "skel"); s.style.height = "190px"; rail.appendChild(s); return; }
-  if (!weekOcc.length) {
+  if (!weekOcc.length && !next) {
     const box = el("div", "dayempty");
     box.appendChild(el("p", null, "Nothing planned this week."));
     box.appendChild(btn("btn btn--small", "Add an event", () => startNewEvent(state.selectedDate), "plus"));
     rail.appendChild(box);
   } else {
-    const focused = weekOcc.find((o) => occKey(o) === state.focusedKey) ||
+    const focused = next || weekOcc.find((o) => occKey(o) === state.focusedKey) ||
       weekOcc.find((o) => o.date === state.selectedDate) || weekOcc.find((o) => o.date >= state.todayStr) || weekOcc[0];
     const ev = focused.event;
     const fx = el("div", "card fx");
@@ -1613,6 +1736,8 @@ function renderWeekRail() {
       names.dataset.occ = occKey(focused);
       fx.append(rc, names);
     }
+    const snack = buildSnackLine(focused);
+    if (snack) fx.appendChild(snack);
     const acts = el("div", "fx__acts");
     acts.appendChild(btn("btn btn--small", "Details", () => openEvent(focused)));
     if (canEditEvent(ev)) acts.appendChild(btn("btn btn--small", "Edit", () => openComposer("edit", ev, null)));
@@ -1621,7 +1746,7 @@ function renderWeekRail() {
     rail.appendChild(fx);
     if (ev.asks_rsvp) updateNames(occKey(focused));
 
-    const rest = weekOcc.filter((o) => o !== focused);
+    const rest = weekOcc.filter((o) => occKey(o) !== occKey(focused));
     if (rest.length) {
       rail.appendChild(el("h3", "sect", "Also this week"));
       const box = el("div", "card agenda");
@@ -1629,7 +1754,7 @@ function renderWeekRail() {
       rail.appendChild(box);
     }
   }
-  const later = upcomingOccurrences(0, 400).filter((o) => o.date > wk.endStr).slice(0, 4);
+  const later = upcomingOccurrences(0, 400).filter((o) => o.date > wk.endStr && !(next && occKey(o) === occKey(next))).slice(0, 4);
   if (later.length) {
     rail.appendChild(el("h3", "sect", thisWeek ? "Coming up" : "After that"));
     const box = el("div", "card agenda");
@@ -1701,19 +1826,23 @@ async function changeName() {
     });
     if (!name) return false;
     if (name === current) return true;
-    try { state.members = await fetchMembers(); } catch { /* use the list we have */ }
-    taken = nameTaken(name);
+    taken = await checkName(name);
     if (!taken) break;
   }
-  try {
-    await setDisplayName(state.myUserId, name);
-    state.members.set(state.myUserId, name);
-    for (const r of state.readings) if (r.user_id === state.myUserId) r.display_name = name;
-    recomputeRsvp();
-    saveCache();
-    renderAll();
-    return true;
-  } catch (e) { oops(e); return false; }
+  try { await saveName(name); return true; } catch (e) { oops(e); return false; }
+}
+// Who already has this name, going by the latest list, or "".
+async function checkName(name) {
+  try { state.members = await fetchMembers(); } catch { /* use the list we have */ }
+  return nameTaken(name);
+}
+async function saveName(name) {
+  await setDisplayName(state.myUserId, name);
+  state.members.set(state.myUserId, name);
+  for (const r of state.readings) if (r.user_id === state.myUserId) r.display_name = name;
+  recomputeRsvp();
+  saveCache();
+  renderAll();
 }
 
 async function handleRsvp(occ, status, container) {
@@ -1762,11 +1891,15 @@ function updateNames(key) {
   const waiting = Math.max(0, state.members.size - c.yes - c.no);
   document.querySelectorAll(`.who[data-occ="${key}"]`).forEach((node) => {
     node.innerHTML = "";
+    const short = node.dataset.short !== undefined;
     if (c.yes) {
+      const people = [...c.going].sort((a, b) => (b.uid === state.myUserId) - (a.uid === state.myUserId));
+      const going = people.map((g) => (g.uid === state.myUserId ? "You" : g.name));
+      const shown = short && going.length > 3 ? [...going.slice(0, 2), `${going.length - 2} more`] : going;
       const line = el("div", "who__going");
-      line.append(avatarStack(c.going, 5), el("span", "who__names",
-        listPhrase(c.going.map((g) => (g.uid === state.myUserId ? "You" : g.name)))));
+      line.append(avatarStack(people, short ? 3 : 5), el("span", "who__names", listPhrase(shown) + (short ? (shown.length === 1 && going[0] !== "You" ? " is coming" : " are coming") : "")));
       node.appendChild(line);
+      if (short) return;
     }
     node.appendChild(el("span", "sub", !c.yes && !c.no ? "No one has answered yet."
       : `${c.yes} going · ${c.no} can't · ${waiting} not answered`));
@@ -1792,9 +1925,10 @@ function renderBringing(container, occ) {
 // ---------- rotation sign-up sheet (snack, meal train, ...) ----------
 // Distinct from RSVP: claiming a slot doesn't answer "are you coming", and
 // each occurrence caps at ev.signup_slots.
+// Once something has started, it's too late to sign up for it.
+const canStillSignUp = (ev, start) => (ev.all_day ? ymd(start) >= state.todayStr : start > new Date());
 function nextOccurrencesForEvent(ev, count) {
-  // Once something has started, it's too late to sign up for it.
-  const ahead = (start) => (ev.all_day ? ymd(start) >= state.todayStr : start > new Date());
+  const ahead = (start) => canStillSignUp(ev, start);
   if (!ev.rrule) {
     const start = new Date(ev.starts_at);
     return ahead(start) ? [ymd(start)] : [];
@@ -1904,8 +2038,9 @@ function nextOpenSignup() {
 function renderNeedsSnackNudge() {
   const host = $("#needsnack");
   const info = nextOpenSignup();
-  host.hidden = !info;
-  if (!info) return;
+  // The "Next up" card already asks for its own date.
+  host.hidden = !info || state.upNext.startsWith(`${info.ev.id}:${info.date} `);
+  if (host.hidden) return;
   host.innerHTML = "";
   const mid = el("span", "nudge__mid", `${info.ev.signup_label} needed`);
   mid.appendChild(el("small", null, `${fmtDate(info.date, { weekday: "short", month: "short", day: "numeric" })} · ${plural(info.cap - info.filled, "spot")} open`));
@@ -2991,7 +3126,7 @@ async function enterDeviceCode() {
   return false;   // on success the page is already reloading
 }
 // -> what went wrong, or "" if it linked (the page reloads) or was cancelled.
-async function linkThisDevice(code) {
+async function linkThisDevice(code, onLinked) {
   try {
     const look = await useLinkCode(code);
     if (look.status === "wait") return "Too many wrong codes just now. Try again in 10 minutes.";
@@ -3007,6 +3142,7 @@ async function linkThisDevice(code) {
     if (!sure) return "";
     const res = await useLinkCode(code, true);
     if (res.status !== "ok") return "That code has just expired. Make a new one and try again.";
+    if (onLinked) onLinked();
     reloadAs(`You're ${res.name} on this device now`);
     return "";
   } catch (e) { return friendly(e); }
@@ -3060,6 +3196,82 @@ async function pickPersonToHelp() {
   });
 }
 
+// ---------- welcome ----------
+// Once per device, right after joining: your name, then notifications. Anyone
+// who joined before this existed and never gave a name sees it once too.
+const WELCOME_KEY = "gc.welcome";   // "due" after joining, "done" once seen
+function setWelcome(v) { try { localStorage.setItem(WELCOME_KEY, v); } catch { /* ignore */ } }
+async function welcome() {
+  let flag = null;
+  try { flag = localStorage.getItem(WELCOME_KEY); } catch { return; }
+  // Without the member list we can't tell a new person from a failed load.
+  if (flag === "done" || !state.myUserId || !state.membersLoaded) return;
+  const named = () => state.members.has(state.myUserId);
+  if (flag !== "due" && named()) return;
+
+  const dlg = $("#dialog-welcome");
+  const needsInstall = isIos() && !isInstalled() && !pushSupported();
+  const canOffer = async () => {
+    if (!pushSupported() || Notification.permission !== "default") return false;
+    // Don't hold the door if the service worker is slow to start.
+    const st = await Promise.race([pushStatus(), new Promise((r) => setTimeout(r, 1500, null))]).catch(() => null);
+    return !!st && !st.subscribed;
+  };
+  const show = (step) => {
+    for (const s of ["name", "notify", "install"]) $(`#welcome-${s}`).hidden = s !== step;
+    dlg.setAttribute("aria-labelledby", `welcome-${step}-title`);
+    openSheet(dlg);
+    dlg.scrollTop = 0;
+  };
+  const after = async () => {
+    if (needsInstall) { await fillInstallStep(named()); show("install"); }
+    else if (await canOffer()) show("notify");
+    else closeSheet(dlg);
+  };
+
+  const closed = new Promise((resolve) => dlg.addEventListener("close", resolve, { once: true }));
+  $("#welcome-skip").onclick = after;
+  $("#welcome-linked").onclick = enterDeviceCode;
+  $("#welcome-later").onclick = $("#welcome-installed").onclick = () => closeSheet(dlg);
+  $("#welcome-push").onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    await setReminders(true);
+    b.disabled = false;
+    closeSheet(dlg);
+  };
+  $("#welcome-name").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $("#welcome-input").value.trim(), msg = $("#welcome-msg"), go = $("#welcome-go");
+    if (!name) { msg.textContent = "Type your name first, or skip for now."; return; }
+    msg.textContent = "";
+    go.disabled = true;
+    try {
+      const taken = await checkName(name);
+      if (taken) { msg.textContent = `“${taken}” is already taken. If that's you, use the button below. If not, add your last name or initial.`; return; }
+      await saveName(name);
+      await after();
+    } catch (err) { msg.textContent = friendly(err); }
+    finally { go.disabled = false; }
+  };
+  if (!named()) show("name"); else await after();
+  if (dlg.open) await closed;
+  setWelcome("done");
+}
+// iPhones only allow notifications in the Home Screen app, which starts with its
+// own sign-in. A device code there keeps this from becoming two people.
+async function fillInstallStep(hasName) {
+  let code = "";
+  if (hasName) { try { code = prettyCode(await createLinkCode()); } catch (e) { console.warn(e); } }
+  $("#welcome-code-box").hidden = !code;
+  $("#welcome-code").textContent = code;
+  $("#welcome-install-last").textContent = code ? "When it asks for a code, enter this one" : "Enter your invite code there";
+  $("#welcome-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(code); toast("Code copied", { kind: "ok" }); }
+    catch { toast("Couldn't copy. Type it in instead.", { kind: "error" }); }
+  };
+}
+
 // ---------- group invite code ----------
 // Resolves once this session may read the group's data.
 async function ensureGroupAccess() {
@@ -3075,9 +3287,9 @@ async function ensureGroupAccess() {
       msg.textContent = "";
       $("#btn-join").disabled = true;
       try {
-        if (isLinkCode(code)) { msg.textContent = await linkThisDevice(code); return; }
+        if (isLinkCode(code)) { msg.textContent = await linkThisDevice(code, () => setWelcome("due")); return; }
         const res = await joinGroup(code);
-        if (res === "ok") { joined = true; closeSheet(dlg); resolve(); return; }
+        if (res === "ok") { setWelcome("due"); joined = true; closeSheet(dlg); resolve(); return; }
         msg.textContent = res === "wait"
           ? "Too many wrong codes just now. Try again in 10 minutes."
           : "That code isn't right. Check it and try again.";
@@ -3360,12 +3572,15 @@ async function init() {
   await ensureGroupAccess();
   await loadData();
   sayAfterReload();
-  offerAdminLink();
-  openDeepLinkedEvent();
+  offerAdminLink().then(welcome).catch((e) => console.warn("welcome failed", e)).then(openDeepLinkedEvent);
   lastRefresh = Date.now();
   document.addEventListener("visibilitychange", () => refreshOnReturn(false));
   window.addEventListener("focus", () => refreshOnReturn(false));
-  setInterval(() => refreshOnReturn(true), 60000);
+  setInterval(() => {
+    refreshOnReturn(true);
+    // "Next up" moves on by itself as events start and finish.
+    if (state.loaded && state.upNext !== upNextStamp(nextUp())) renderAll();
+  }, 60000);
 
   state.ready = true;
   if (state.activeTab !== "calendar") setTab(state.activeTab);

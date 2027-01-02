@@ -174,6 +174,10 @@ Run `supabase/17_join_limit.sql` after `16_devices.sql`, at any time. Before it,
 codes from anyone stopped the whole group from joining for 10 minutes. Re-run it after
 re-running 13 or 16.
 
+### 16. Category colors you can tell apart
+Run `supabase/18_category_colors.sql` at any time. It only changes categories still on
+their original color; change any of them later in the app under Admin > Categories.
+
 ---
 
 ## Local development

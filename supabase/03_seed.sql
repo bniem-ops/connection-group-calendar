@@ -7,14 +7,14 @@
 insert into categories (name, color, sort_order)
 select v.name, v.color, v.sort_order
 from (values
-  ('Weekly C-Group',         '#b68235', 1),
-  ('Girls night',            '#a35a6b', 2),
-  ('Guys night',             '#4a6670', 3),
-  ('Worship night',          '#9c4f2f', 4),
-  ('Football / watch party', '#5f7042', 5),
-  ('Serve day / outreach',   '#3f6b5c', 6),
-  ('Birthday',               '#7b6ca8', 7),
-  ('Meal train / signup',    '#7d5411', 8)
+  ('Weekly C-Group',         '#3b82e6', 1),
+  ('Girls night',            '#ee7db6', 2),
+  ('Guys night',             '#0e8a86', 3),
+  ('Worship night',          '#7440bf', 4),
+  ('Football / watch party', '#4c9a2a', 5),
+  ('Serve day / outreach',   '#e5671a', 6),
+  ('Birthday',               '#eebc1d', 7),
+  ('Meal train / signup',    '#b82a36', 8)
 ) as v(name, color, sort_order)
 where not exists (select 1 from categories c where c.name = v.name);
 

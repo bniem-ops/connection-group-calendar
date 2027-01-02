@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=27" />
+  <link rel="stylesheet" href="styles.css?v=28" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -61,6 +61,7 @@
           </aside>
 
           <main class="cal">
+            <section id="upnext" class="upnext-host" aria-label="Next up" hidden></section>
             <div class="monthcard">
               <div class="monthbar">
                 <h2 id="month-label" class="monthbar__label">&nbsp;</h2>
@@ -72,6 +73,7 @@
               </div>
               <div id="weekhead" class="weekhead" aria-hidden="true"></div>
               <div id="grid" class="grid"></div>
+              <div id="cat-key" class="catkeys" role="group" aria-label="Color key. Tap one to show only that kind" hidden></div>
             </div>
             <section id="daysection" class="daysection" aria-live="polite"></section>
             <section id="scripture" class="dayread-host"></section>
@@ -280,6 +282,45 @@
     </form>
   </dialog>
 
+  <!-- First minute after joining: name, then notifications -->
+  <dialog id="dialog-welcome" class="sheet sheet--welcome" data-locked>
+    <form id="welcome-name" class="sheet__body welcome" novalidate hidden>
+      <img class="welcome__mark" src="icons/icon.svg" alt="" width="84" height="84" />
+      <h2 id="welcome-name-title" class="welcome__title">Welcome</h2>
+      <p class="welcome__text">You're in. What should the group call you?</p>
+      <label class="field"><span>Your name</span>
+        <input id="welcome-input" type="text" maxlength="60" autocomplete="name" autocapitalize="words" placeholder="First name and last initial" enterkeyhint="go" />
+      </label>
+      <p id="welcome-msg" class="form-msg" role="alert"></p>
+      <button id="welcome-go" class="btn btn--primary btn--big btn--wide" type="submit">Continue</button>
+      <button id="welcome-linked" class="btn btn--text" type="button">I already use the app on another device</button>
+      <button id="welcome-skip" class="btn btn--text" type="button">Skip for now</button>
+    </form>
+    <div id="welcome-notify" class="sheet__body welcome" hidden>
+      <span class="sent__ico ico" data-icon="bell" data-size="30"></span>
+      <h2 id="welcome-notify-title" class="welcome__title">Want reminders?</h2>
+      <p class="welcome__text">You'll hear before an event, and when someone posts in chat. To change this later, tap the circle at the top right.</p>
+      <button id="welcome-push" class="btn btn--primary btn--big btn--wide" type="button">Turn on notifications</button>
+      <button id="welcome-later" class="btn btn--text" type="button">Not now</button>
+    </div>
+    <div id="welcome-install" class="sheet__body welcome" hidden>
+      <span class="sent__ico ico" data-icon="download" data-size="30"></span>
+      <h2 id="welcome-install-title" class="welcome__title">Add it to your Home Screen</h2>
+      <p class="welcome__text">On an iPhone or iPad, reminders only work from there.</p>
+      <ol class="steps welcome__steps">
+        <li>In Safari, tap Share, then “Add to Home Screen”</li>
+        <li>Open Connection Group from your Home Screen</li>
+        <li id="welcome-install-last"></li>
+      </ol>
+      <div id="welcome-code-box" class="invite welcome__code">
+        <strong id="welcome-code" class="invite__code"></strong>
+        <p class="muted">Works once, for the next 15 minutes. It keeps you as one person in both places.</p>
+        <button id="welcome-copy" class="btn btn--small" type="button">Copy code</button>
+      </div>
+      <button id="welcome-installed" class="btn btn--text" type="button">Use it in the browser for now</button>
+    </div>
+  </dialog>
+
   <!-- One-time code for linking another device -->
   <dialog id="dialog-device" class="sheet sheet--mini" aria-labelledby="device-title">
     <div class="sheet__grab"></div>
@@ -358,7 +399,7 @@
       <div id="category-list" class="category-list"></div>
       <h3 class="sect">Add a category</h3>
       <form id="form-category" class="category-row">
-        <input id="c-color" type="color" value="#b68235" aria-label="Color" />
+        <input id="c-color" type="color" value="#22a7c9" aria-label="Color" />
         <input id="c-name" type="text" placeholder="New category" maxlength="60" aria-label="Name" autocomplete="off" />
         <button id="btn-add-category" class="btn btn--primary" type="submit">Add</button>
       </form>
@@ -431,6 +472,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=27"></script>
+  <script type="module" src="app.js?v=28"></script>
 </body>
 </html>
