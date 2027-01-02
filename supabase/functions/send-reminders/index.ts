@@ -1513,6 +1513,8 @@ function occurrencesOf(event, rangeStart, rangeEnd, rrulestr) {
     change: x,
     title: x?.override_title || event.title,
     location: x?.override_location ?? event.location ?? "",
+    // Another place for this date never borrows the usual place's address.
+    address: x?.override_address ?? (x?.override_location != null ? "" : event.address ?? ""),
     note: x?.override_description ?? event.description ?? ""
   });
   const usual = (s) => length ? new Date(+s + length) : null;

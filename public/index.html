@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=31" />
+  <link rel="stylesheet" href="styles.css?v=32" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -207,7 +207,10 @@
         <div id="f-changes" class="whole-only"></div>
 
         <h3 class="sect">Details</h3>
-        <label class="field"><span>Where</span><input id="f-location" type="text" maxlength="200" placeholder="Address or place" autocomplete="off" /></label>
+        <label class="field"><span>Where</span><input id="f-location" type="text" maxlength="200" placeholder="Name of the place" autocomplete="off" /></label>
+        <div id="f-places" class="pillrow places" role="group" aria-label="Places used before" hidden></div>
+        <label id="f-address-field" class="field"><span>Address <span class="field__opt">(optional)</span></span><input id="f-address" type="text" maxlength="200" placeholder="Street, town" autocomplete="off" aria-describedby="f-address-hint" />
+          <small id="f-address-hint" class="field__hint">For Open in Maps. The group sees it here, but it stays out of reminders and subscribed calendars.</small></label>
         <label class="field"><span>Note to the group</span><textarea id="f-desc" rows="3" maxlength="2000" placeholder="What to read, what to bring, childcare&hellip;"></textarea></label>
         <label class="field whole-only"><span>Photo link <span class="field__opt">(optional)</span></span><input id="f-photo" type="url" placeholder="https://" autocomplete="off" /></label>
 
@@ -517,6 +520,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=31"></script>
+  <script type="module" src="app.js?v=32"></script>
 </body>
 </html>

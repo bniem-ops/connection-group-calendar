@@ -11,6 +11,7 @@ import {
 } from "./lib/events.js";
 import { expandAll, occurrenceOn, usualTimeOn, buildRRule } from "./lib/recurrence.js";
 import { toIcs } from "./lib/ics.js";
+import { knownPlaces, mapsQuery } from "./lib/places.js";
 import { calendarUrl, calendarWorks, appleLink, googleLink } from "./lib/feed.js";
 import {
   fetchMessages, sendMessage, removeMessage, subscribeMessages,
@@ -612,7 +613,7 @@ function renderUpNext() {
   top.append(el("span", "upnext__kicker", `Next up · ${soonLabel(occ)}`), catLabel(ev.category_id));
   open.append(top, el("span", "upnext__title", occ.title),
     el("span", "upnext__when", `${fmtDate(occ.day, { weekday: "long", month: "short", day: "numeric" })} · ${timeLabel(occ)}`));
-  const loc = occ.location;
+  const loc = placeOf(occ);
   if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), el("span", "upnext__loc", loc)); open.appendChild(l); }
   card.appendChild(open);
   if (ev.asks_rsvp) {
@@ -719,7 +720,7 @@ function buildDayCard(occ) {
   const top = el("span", "daycard__top");
   top.append(catLabel(ev.category_id), el("span", "daycard__time", timeLabel(occ)));
   open.append(top, el("span", "daycard__title", occ.title));
-  const loc = occ.location;
+  const loc = placeOf(occ);
   if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), loc); open.appendChild(l); }
   const note = occ.note.split("\n")[0].trim();
   if (note) open.appendChild(el("span", "daycard__note", note));
@@ -734,6 +735,8 @@ function buildDayCard(occ) {
   return card;
 }
 
+const placeOf = (occ) => occ.location || occ.address;
+
 // One event as a list row: date, title, time and place.
 function occRow(occ, cls = "agenda__row", onclick = () => openEvent(occ)) {
   const ev = occ.event;
@@ -741,7 +744,7 @@ function occRow(occ, cls = "agenda__row", onclick = () => openEvent(occ)) {
   const tile = el("span", "datetile");
   tile.append(el("span", "datetile__mon", fmtDate(occ.day, { month: "short" })), el("span", "datetile__day", String(dayNum(occ.day))));
   const mid = el("span", "agenda__mid");
-  const loc = occ.location;
+  const loc = placeOf(occ);
   mid.append(
     el("span", "agenda__title", occ.title),
     el("span", "agenda__sub", [fmtDate(occ.day, { weekday: "short" }), timeLabel(occ), loc].filter(Boolean).join(" · ")),
@@ -1734,7 +1737,7 @@ function renderWeekRail() {
     const fx = el("div", "card fx");
     fx.append(catLabel(ev.category_id), el("h3", "fx__title", focused.title),
       el("p", "fx__when", `${fmtDate(focused.day, { weekday: "long", ...md })} · ${timeLabel(focused)}`));
-    const loc = focused.location;
+    const loc = placeOf(focused);
     if (loc) fx.appendChild(el("p", "fx__loc", loc));
     const note = focused.note.split("\n")[0].trim();
     if (note) fx.appendChild(el("p", "fx__note", note));
@@ -2083,7 +2086,7 @@ function openEvent(occ) {
   const fact = (ic, main, sub, href) => {
     const f = el(href ? "a" : "div", "fact");
     const mid = el("span", "fact__mid", main);
-    if (sub) mid.appendChild(el("small", null, sub));
+    for (const line of [sub].flat()) if (line) mid.appendChild(el("small", null, line));
     f.append(icon(ic, 21), mid);
     if (href) { f.href = href; f.target = "_blank"; f.rel = "noopener"; f.appendChild(icon("right", 18)); }
     facts.appendChild(f);
@@ -2098,8 +2101,11 @@ function openEvent(occ) {
     const usual = usualTimeOn(ev, occ.date);
     if (usual && +usual !== +occ.start) fact("repeat", "Different time for this date only", `Usually ${shortTime(usual)}`);
   }
-  const loc = occ.location;
-  if (loc) fact("pin", loc, "Open in Maps", `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`);
+  const loc = placeOf(occ), query = mapsQuery(occ.location, occ.address);
+  if (query) {
+    fact("pin", loc, [occ.address !== loc && occ.address, "Open in Maps"],
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`);
+  } else if (loc) fact("pin", loc);
   if (ev.reminders && ev.reminders.length) fact("bell", `Reminder ${ev.reminders.map((r) => minutesToText(r.offset_minutes)).join(" and ")}`);
   wrap.appendChild(facts);
 
@@ -2754,7 +2760,7 @@ function occForAttach(eventId, occDate) {
   const start = fieldsToInstant(d, ev.all_day ? "00:00" : hhmm(first));
   return {
     event: ev, start, end: ev.ends_at ? new Date(+start + (new Date(ev.ends_at) - first)) : null, date: d, day: d,
-    recurring: false, change: null, title: ev.title, location: ev.location || "", note: ev.description || "",
+    recurring: false, change: null, title: ev.title, location: ev.location || "", address: ev.address || "", note: ev.description || "",
   };
 }
 
@@ -2960,6 +2966,7 @@ function openComposer(mode, ev, prefillDate, occ) {
   $("#f-start").value = start && !ev.all_day ? hhmm(start) : "18:00";
   $("#f-end").value = ev && ev.ends_at && !ev.all_day ? hhmm(new Date(ev.ends_at)) : "";
   $("#f-location").value = ev ? ev.location || "" : "";
+  $("#f-address").value = ev ? ev.address || "" : "";
   $("#f-desc").value = ev ? ev.description || "" : "";
   $("#f-photo").value = ev ? ev.photo_url || "" : "";
   const rr = parseRRule(ev ? ev.rrule : null);
@@ -2991,10 +2998,17 @@ function openComposer(mode, ev, prefillDate, occ) {
       $("#f-end").value = occ.end ? hhmm(occ.end) : "";
     }
     $("#f-location").value = occ.location;
+    $("#f-address").value = occ.address;
     $("#f-desc").value = occ.note;
     $("#f-freq").value = "";   // hides the repeat fields; saving one date never reads it
   }
   renderChangedDates(mode === "edit" ? ev : null);
+  // Hidden until 22_place_address.sql has run.
+  state.composer.hasAddress = !state.events.length || "address" in state.events[0];
+  $("#f-address-field").hidden = !state.composer.hasAddress;
+  state.composer.place = { name: $("#f-location").value, address: $("#f-address").value };
+  state.composer.places = knownPlaces(state.events);
+  renderPlaces();
   syncComposerDisabled();
   state.composer.initial = composerValues();
 
@@ -3003,6 +3017,36 @@ function openComposer(mode, ev, prefillDate, occ) {
   openSheet(dlg);
   dlg.querySelector(".sheet__body").scrollTop = 0;
   if (mode === "new") $("#f-title").focus();
+}
+
+// Places used before that match what's typed; picking one fills in its address.
+function renderPlaces() {
+  const host = $("#f-places");
+  const typed = $("#f-location").value.trim().toLowerCase();
+  const list = state.composer.places.filter((p) => p.name.toLowerCase() !== typed && p.name.toLowerCase().includes(typed)).slice(0, 6);
+  host.innerHTML = "";
+  host.hidden = !list.length;
+  for (const p of list) {
+    host.appendChild(btn("chip-pill", p.name, () => {
+      $("#f-location").value = p.name;
+      $("#f-address").value = p.address;
+      state.composer.place = p;
+      renderPlaces();
+    }, "pin"));
+  }
+  host.scrollLeft = 0;
+}
+// A filled-in address belongs to its place: change the place and it goes, so
+// nobody is sent to the old one. An address typed by hand is left alone.
+function placeTyped() {
+  const c = state.composer, now = $("#f-location").value.trim().toLowerCase();
+  if ($("#f-address").value === c.place.address) {
+    const same = (p) => p.name.trim().toLowerCase() === now;
+    c.was ??= c.place;
+    c.place = (same(c.was) && c.was) || c.places.find(same) || { name: now, address: "" };
+    $("#f-address").value = c.place.address;
+  }
+  renderPlaces();
 }
 
 // Editing the whole series: upcoming dates that differ from it, each with a way back.
@@ -3106,6 +3150,7 @@ async function saveComposer() {
     title,
     description: $("#f-desc").value.trim() || null,
     location: $("#f-location").value.trim() || null,
+    ...(state.composer.hasAddress && { address: $("#f-address").value.trim() || null }),
     photo_url: $("#f-photo").value.trim() || null,
     category_id: $("#f-category").value || null,
     starts_at, ends_at, all_day: allday,
@@ -3149,10 +3194,13 @@ async function saveOneDate(occ, { title, date, starts_at, ends_at }, fail) {
     status: "modified",
     override_title: title === ev.title ? null : title,
     override_location: differs("#f-location", ev.location),
+    ...(state.composer.hasAddress && { override_address: differs("#f-address", ev.address) }),
     override_description: differs("#f-desc", ev.description),
     override_starts_at: sameTime ? null : starts_at,
     override_ends_at: sameTime ? null : ends_at,
   };
+  // Another place always carries its own address, even an empty one.
+  if (state.composer.hasAddress && change.override_location !== null) change.override_address = $("#f-address").value.trim();
   const same = sameTime && Object.values(change).every((v) => v === null || v === "modified");
   $("#btn-save-event").disabled = true;
   try {
@@ -3757,6 +3805,7 @@ function wireControls() {
   $("#f-allday").onchange = syncComposerDisabled;
   $("#f-freq").onchange = syncComposerDisabled;
   $("#f-signup").onchange = syncComposerDisabled;
+  $("#f-location").oninput = placeTyped;
   $("#form-event").addEventListener("submit", (e) => { e.preventDefault(); saveComposer(); });
   // Return in a one-line field shouldn't save a half-filled event.
   $("#form-event").addEventListener("keydown", (e) => {

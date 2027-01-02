@@ -36,7 +36,7 @@ export async function fetchEvents() {
   }));
 }
 
-// payload: { title, description, location, url, category_id, starts_at, ends_at,
+// payload: { title, description, location, address, url, category_id, starts_at, ends_at,
 //            all_day, rrule, recurrence_end, photo_url, asks_rsvp,
 //            collects_bring_list, reminders: [minutes,...] }
 //
@@ -44,7 +44,7 @@ export async function fetchEvents() {
 // 04_rsvps.sql hasn't been applied or PostgREST's schema cache is stale. Rather
 // than hard-fail the whole save, drop any column the API reports as unknown and
 // retry - the feature just won't persist until the migration lands.
-const OPTIONAL_EVENT_COLS = ["photo_url", "asks_rsvp", "collects_bring_list", "signup_label", "signup_slots"];
+const OPTIONAL_EVENT_COLS = ["photo_url", "asks_rsvp", "collects_bring_list", "signup_label", "signup_slots", "address"];
 
 async function writeEventRow(row, existingId, dropped) {
   for (let attempt = 0; attempt < OPTIONAL_EVENT_COLS.length + 1; attempt++) {

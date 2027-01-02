@@ -73,6 +73,7 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 | `events` | one row per one-off **or** recurring series | `rrule` is an iCal RRULE body without DTSTART (e.g. `FREQ=WEEKLY;INTERVAL=1`); null = one-off. `recurrence_end` optional date cap. |
 | `event_reminders` | offsets in minutes before start | replaced wholesale on save |
 | `event_exceptions` | per-occurrence overrides | `cancelled` skips a date, `modified` changes it; null means same as the series. `occurrence_date` is the series' own date and never changes, so RSVPs and sign-ups follow a moved date (`lib/expand.js`) |
+| `events.address` | what Open in Maps looks up; `location` is the name people see | `override_address` does the same for one date. Never in reminders or subscribed calendars. Remembered places are read from past events (`lib/places.js`), not stored |
 | `calendar_links` | each person's private calendar address | no client access; only through the functions in `21_calendar_feed.sql` |
 | `push_subscriptions` | one row per opted-in device | `user_id` = anon auth uid; device manages only its own row |
 | `notification_log` | dedupe ledger for the sender | no client access at all |
