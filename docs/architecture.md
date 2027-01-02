@@ -72,7 +72,8 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 | `categories` | label + color, admin-editable | filter toggles are client-side |
 | `events` | one row per one-off **or** recurring series | `rrule` is an iCal RRULE body without DTSTART (e.g. `FREQ=WEEKLY;INTERVAL=1`); null = one-off. `recurrence_end` optional date cap. |
 | `event_reminders` | offsets in minutes before start | replaced wholesale on save |
-| `event_exceptions` | per-occurrence overrides | v1 writes `status='cancelled'` only; `modified` columns exist for a future "edit one occurrence" |
+| `event_exceptions` | per-occurrence overrides | `cancelled` skips a date, `modified` changes it; null means same as the series. `occurrence_date` is the series' own date and never changes, so RSVPs and sign-ups follow a moved date (`lib/expand.js`) |
+| `calendar_links` | each person's private calendar address | no client access; only through the functions in `21_calendar_feed.sql` |
 | `push_subscriptions` | one row per opted-in device | `user_id` = anon auth uid; device manages only its own row |
 | `notification_log` | dedupe ledger for the sender | no client access at all |
 | `reading_plans`, `reading_plan_days` | any number of plans, one passage per day | a day's date is `starts_on + day_index - 1`; hiding a week after the end is client-side |
@@ -98,6 +99,9 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 - A device code lets its holder act as that person until used or expired. Admins can
   make one for anybody, so an admin can act as any member. Codes never carry admin rights.
 
+- A calendar link works without signing in, so its 64-character key is the secret. It
+  returns event details only, and the key's owner must still have group access. The
+  `calendar-feed` function holds no secrets; the database does the checking.
 - After `19_removed_members.sql`, losing access also sets `push_subscriptions.active` to
   false, and joining again sets it back. Both senders only use active rows.
 
@@ -117,7 +121,7 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 |---|---|---|---|
 | 1 | **Scheduler = Supabase pg_cron → Edge Function** (`*/5`) | GitHub Actions cron started hours apart and switched off after 60 quiet days | — |
 | 2 | **Anonymous Supabase session** for push subscribers | Clean per-device ownership of the subscription row, no login UI | — |
-| 3 | **Recurrence editing = cancel-occurrence only** | "Edit just this one" needs override UI + merge logic | Fill in `event_exceptions` `modified` path + editor |
+| 3 | **Edit one date or every date** | Covers moved and special weeks | Add "this and later dates" by splitting the series |
 | 4 | Optional `url` field on events | Cheap, useful for call links | — |
 | 5 | **One fixed `GROUP_TIMEZONE`** in config | Group is co-located; per-user tz is a large scope jump | Store tz per event + convert per viewer |
 | 6 | Categories seeded but **admin-editable in-app** | Group can tune labels themselves | — |

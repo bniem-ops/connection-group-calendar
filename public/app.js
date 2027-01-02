@@ -5,11 +5,13 @@
 import { supabase } from "./lib/supabase.js";
 import { APP_URL, GROUP_TIMEZONE, MEETING_CATEGORY } from "./config.js";
 import {
-  fetchCategories, fetchEvents, saveEvent, deleteEvent, cancelOccurrence,
+  fetchCategories, fetchEvents, saveEvent, deleteEvent, changeOccurrence, resetOccurrence,
   updateEventTiming, createCategory, updateCategory, deleteCategory,
   fetchRsvps, fetchMembers, setDisplayName, setRsvp, clearRsvp,
 } from "./lib/events.js";
-import { expandAll, buildRRule } from "./lib/recurrence.js";
+import { expandAll, occurrenceOn, usualTimeOn, buildRRule } from "./lib/recurrence.js";
+import { toIcs } from "./lib/ics.js";
+import { calendarUrl, calendarWorks, appleLink, googleLink } from "./lib/feed.js";
 import {
   fetchMessages, sendMessage, removeMessage, subscribeMessages,
   fetchReactions, addReaction, removeReaction,
@@ -129,6 +131,7 @@ const pad = (n) => String(n).padStart(2, "0");
 const catById = (id) => state.categories.find((c) => c.id === id);
 const catColor = (id) => (catById(id) ? catById(id).color : "#8c8375");
 const catName = (id) => (catById(id) ? catById(id).name : "Uncategorized");
+// o.date names the occurrence and never changes; o.day is when it is (lib/expand.js).
 const occKey = (o) => `${o.event.id}:${o.date}`;
 const splitKey = (k) => { const i = k.lastIndexOf(":"); return [k.slice(0, i), k.slice(i + 1)]; };
 // Anyone with a session can add events; you can change your own, admins any.
@@ -361,8 +364,8 @@ function occurrencesForGrid() {
     .filter((o) => state.shown.size === 0 || state.shown.has(o.event.category_id || "__none__"));
   const map = new Map();
   for (const o of occ) {
-    if (!map.has(o.date)) map.set(o.date, []);
-    map.get(o.date).push(o);
+    if (!map.has(o.day)) map.set(o.day, []);
+    map.get(o.day).push(o);
   }
   for (const list of map.values()) list.sort((a, b) => a.start - b.start);
   return { days, map };
@@ -487,13 +490,13 @@ function buildChip(occ, compact) {
   chip.dataset.key = occKey(occ);
   if (compact) chip.classList.add("chip--compact");
   if (state.focusedKey === occKey(occ)) chip.classList.add("chip--on");
-  const title = occ.overrideTitle || ev.title;
+  const title = occ.title;
   chip.appendChild(el("span", "chip__title", title));
   if (!ev.all_day && !compact) chip.appendChild(el("span", "chip__time", timeLabel(occ)));
   chip.title = `${title}, ${timeLabel(occ)}`;
   chip.addEventListener("click", (e) => {
     e.stopPropagation();
-    state.selectedDate = occ.date;
+    state.selectedDate = occ.day;
     state.focusedKey = occKey(occ);
     renderAll();
   });
@@ -585,9 +588,9 @@ function nextUp() {
 }
 function soonLabel(occ) {
   if (!occ.event.all_day && occ.start <= new Date()) return "Happening now";
-  if (occ.date === state.todayStr) return !occ.event.all_day && zonedParts(occ.start).hour >= 17 ? "Tonight" : "Today";
-  if (occ.date === addDays(state.todayStr, 1)) return "Tomorrow";
-  const days = Math.round((fieldsToInstant(occ.date, "12:00") - fieldsToInstant(state.todayStr, "12:00")) / 86400000);
+  if (occ.day === state.todayStr) return !occ.event.all_day && zonedParts(occ.start).hour >= 17 ? "Tonight" : "Today";
+  if (occ.day === addDays(state.todayStr, 1)) return "Tomorrow";
+  const days = Math.round((fieldsToInstant(occ.day, "12:00") - fieldsToInstant(state.todayStr, "12:00")) / 86400000);
   return days < 14 ? `In ${days} days` : `In ${Math.round(days / 7)} weeks`;
 }
 const upNextStamp = (occ) => (occ ? `${occKey(occ)} ${soonLabel(occ)}` : "");
@@ -607,9 +610,9 @@ function renderUpNext() {
   const open = btn("daycard__open", "", () => openEvent(occ));
   const top = el("span", "daycard__top");
   top.append(el("span", "upnext__kicker", `Next up · ${soonLabel(occ)}`), catLabel(ev.category_id));
-  open.append(top, el("span", "upnext__title", occ.overrideTitle || ev.title),
-    el("span", "upnext__when", `${fmtDate(occ.date, { weekday: "long", month: "short", day: "numeric" })} · ${timeLabel(occ)}`));
-  const loc = occ.overrideLocation || ev.location;
+  open.append(top, el("span", "upnext__title", occ.title),
+    el("span", "upnext__when", `${fmtDate(occ.day, { weekday: "long", month: "short", day: "numeric" })} · ${timeLabel(occ)}`));
+  const loc = occ.location;
   if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), el("span", "upnext__loc", loc)); open.appendChild(l); }
   card.appendChild(open);
   if (ev.asks_rsvp) {
@@ -643,7 +646,7 @@ function buildSnackLine(occ) {
   const mid = el("span", "snackline__mid", ev.signup_label);
   mid.appendChild(el("small", null, [listPhrase(who), canSign ? `${plural(left, "spot")} open` : ""].filter(Boolean).join(" · ")));
   line.append(icon("basket", 19), mid);
-  if (canSign) line.appendChild(btn("btn btn--small", "Sign up", () => claimSignupFlow(ev, occ.date)));
+  if (canSign) line.appendChild(btn("btn btn--small", "Sign up", () => claimSignupFlow(ev, occ)));
   return line;
 }
 
@@ -715,15 +718,15 @@ function buildDayCard(occ) {
   const open = btn("daycard__open", "", () => openEvent(occ));
   const top = el("span", "daycard__top");
   top.append(catLabel(ev.category_id), el("span", "daycard__time", timeLabel(occ)));
-  open.append(top, el("span", "daycard__title", occ.overrideTitle || ev.title));
-  const loc = occ.overrideLocation || ev.location;
+  open.append(top, el("span", "daycard__title", occ.title));
+  const loc = occ.location;
   if (loc) { const l = el("span", "daycard__loc"); l.append(icon("pin", 16), loc); open.appendChild(l); }
-  const note = (ev.description || "").split("\n")[0].trim();
+  const note = occ.note.split("\n")[0].trim();
   if (note) open.appendChild(el("span", "daycard__note", note));
   card.appendChild(open);
   // Today's next event already has its buttons in the card at the top.
-  const onTop = occ.date === state.todayStr && state.upNext.startsWith(`${occKey(occ)} `);
-  if (ev.asks_rsvp && occ.date >= state.todayStr && !onTop) {
+  const onTop = occ.day === state.todayStr && state.upNext.startsWith(`${occKey(occ)} `);
+  if (ev.asks_rsvp && occ.day >= state.todayStr && !onTop) {
     const rc = el("div", "rsvp");
     renderRsvpControls(rc, occ, "strip");
     card.appendChild(rc);
@@ -736,12 +739,12 @@ function occRow(occ, cls = "agenda__row", onclick = () => openEvent(occ)) {
   const ev = occ.event;
   const row = setCat(btn(cls, "", onclick), ev.category_id);
   const tile = el("span", "datetile");
-  tile.append(el("span", "datetile__mon", fmtDate(occ.date, { month: "short" })), el("span", "datetile__day", String(dayNum(occ.date))));
+  tile.append(el("span", "datetile__mon", fmtDate(occ.day, { month: "short" })), el("span", "datetile__day", String(dayNum(occ.day))));
   const mid = el("span", "agenda__mid");
-  const loc = occ.overrideLocation || ev.location;
+  const loc = occ.location;
   mid.append(
-    el("span", "agenda__title", occ.overrideTitle || ev.title),
-    el("span", "agenda__sub", [fmtDate(occ.date, { weekday: "short" }), timeLabel(occ), loc].filter(Boolean).join(" · ")),
+    el("span", "agenda__title", occ.title),
+    el("span", "agenda__sub", [fmtDate(occ.day, { weekday: "short" }), timeLabel(occ), loc].filter(Boolean).join(" · ")),
   );
   row.append(tile, mid);
   return row;
@@ -1609,7 +1612,7 @@ function renderNextUp() {
   host.innerHTML = "";
   if (!state.loaded || isDesktop()) return;
   // Looks past the visible month, so a quiet stretch still shows what's next.
-  const all = upcomingOccurrences(0, 400).filter((o) => o.date > state.todayStr && !state.upNext.startsWith(`${occKey(o)} `));
+  const all = upcomingOccurrences(0, 400).filter((o) => o.day > state.todayStr && !state.upNext.startsWith(`${occKey(o)} `));
   if (!all.length) return;
   host.appendChild(el("h2", "sect", "Coming up"));
   const box = el("div", "card agenda");
@@ -1633,7 +1636,7 @@ function monthCounts() {
   const to = fieldsToInstant(addDays(gridDays[41].dateStr, 1), "00:00");
   const counts = new Map();
   for (const o of expandAll(state.events, from, to)) {
-    if (Number(o.date.slice(5, 7)) !== month) continue;
+    if (Number(o.day.slice(5, 7)) !== month) continue;
     const id = o.event.category_id || "__none__";
     counts.set(id, (counts.get(id) || 0) + 1);
   }
@@ -1679,8 +1682,8 @@ function renderLeftRail() {
   else if (open.length) {
     needs.appendChild(el("p", null, `${plural(open.length, "event")} in the next month ${open.length === 1 ? "is" : "are"} waiting for your answer.`));
     needs.appendChild(btn("btn btn--small", "Answer the next one", () => {
-      state.visible = { year: Number(open[0].date.slice(0, 4)), month: Number(open[0].date.slice(5, 7)) };
-      state.selectedDate = open[0].date;
+      state.visible = { year: Number(open[0].day.slice(0, 4)), month: Number(open[0].day.slice(5, 7)) };
+      state.selectedDate = open[0].day;
       state.focusedKey = occKey(open[0]);
       renderAll();
     }));
@@ -1691,7 +1694,7 @@ function renderLeftRail() {
   host.hidden = !info;
   host.innerHTML = "";
   if (info) {
-    host.appendChild(el("p", null, `${info.ev.signup_label} still needs someone on ${fmtDate(info.date, { month: "short", day: "numeric" })}.`));
+    host.appendChild(el("p", null, `${info.ev.signup_label} still needs someone on ${fmtDate(info.day, { month: "short", day: "numeric" })}.`));
     host.appendChild(btn("btn btn--small", "Sign up", () => openSignup(info)));
   }
 }
@@ -1726,14 +1729,14 @@ function renderWeekRail() {
     rail.appendChild(box);
   } else {
     const focused = next || weekOcc.find((o) => occKey(o) === state.focusedKey) ||
-      weekOcc.find((o) => o.date === state.selectedDate) || weekOcc.find((o) => o.date >= state.todayStr) || weekOcc[0];
+      weekOcc.find((o) => o.day === state.selectedDate) || weekOcc.find((o) => o.day >= state.todayStr) || weekOcc[0];
     const ev = focused.event;
     const fx = el("div", "card fx");
-    fx.append(catLabel(ev.category_id), el("h3", "fx__title", focused.overrideTitle || ev.title),
-      el("p", "fx__when", `${fmtDate(focused.date, { weekday: "long", ...md })} · ${timeLabel(focused)}`));
-    const loc = focused.overrideLocation || ev.location;
+    fx.append(catLabel(ev.category_id), el("h3", "fx__title", focused.title),
+      el("p", "fx__when", `${fmtDate(focused.day, { weekday: "long", ...md })} · ${timeLabel(focused)}`));
+    const loc = focused.location;
     if (loc) fx.appendChild(el("p", "fx__loc", loc));
-    const note = (ev.description || "").split("\n")[0].trim();
+    const note = focused.note.split("\n")[0].trim();
     if (note) fx.appendChild(el("p", "fx__note", note));
     if (ev.asks_rsvp) {
       const rc = el("div", "rsvp");
@@ -1746,7 +1749,7 @@ function renderWeekRail() {
     if (snack) fx.appendChild(snack);
     const acts = el("div", "fx__acts");
     acts.appendChild(btn("btn btn--small", "Details", () => openEvent(focused)));
-    if (canEditEvent(ev)) acts.appendChild(btn("btn btn--small", "Edit", () => openComposer("edit", ev, null)));
+    if (canEditEvent(ev)) acts.appendChild(btn("btn btn--small", "Edit", () => editOccurrence(focused)));
     acts.appendChild(btn("btn btn--small", "Duplicate", () => duplicateEvent(focused)));
     fx.appendChild(acts);
     rail.appendChild(fx);
@@ -1756,20 +1759,20 @@ function renderWeekRail() {
     if (rest.length) {
       rail.appendChild(el("h3", "sect", "Also this week"));
       const box = el("div", "card agenda");
-      for (const o of rest) box.appendChild(occRow(o, undefined, () => { state.focusedKey = occKey(o); state.selectedDate = o.date; renderAll(); }));
+      for (const o of rest) box.appendChild(occRow(o, undefined, () => { state.focusedKey = occKey(o); state.selectedDate = o.day; renderAll(); }));
       rail.appendChild(box);
     }
   }
-  const later = upcomingOccurrences(0, 400).filter((o) => o.date > wk.endStr && !(next && occKey(o) === occKey(next))).slice(0, 4);
+  const later = upcomingOccurrences(0, 400).filter((o) => o.day > wk.endStr && !(next && occKey(o) === occKey(next))).slice(0, 4);
   if (later.length) {
     rail.appendChild(el("h3", "sect", thisWeek ? "Coming up" : "After that"));
     const box = el("div", "card agenda");
-    for (const o of later) box.appendChild(occRow(o, undefined, () => { selectDate(o.date); state.focusedKey = occKey(o); renderAll(); }));
+    for (const o of later) box.appendChild(occRow(o, undefined, () => { selectDate(o.day); state.focusedKey = occKey(o); renderAll(); }));
     rail.appendChild(box);
   }
 }
 const duplicateEvent = (occ) =>
-  startNewEvent(occ.date, { ...occ.event, id: null, title: `${occ.event.title} (copy)` });
+  startNewEvent(occ.day, { ...occ.event, id: null, title: `${occ.event.title} (copy)` });
 
 // ---------- RSVP controls (shared strip + band) ----------
 function renderRsvpControls(container, occ, variant) {
@@ -1934,14 +1937,9 @@ function renderBringing(container, occ) {
 // Once something has started, it's too late to sign up for it.
 const canStillSignUp = (ev, start) => (ev.all_day ? ymd(start) >= state.todayStr : start > new Date());
 function nextOccurrencesForEvent(ev, count) {
-  const ahead = (start) => canStillSignUp(ev, start);
-  if (!ev.rrule) {
-    const start = new Date(ev.starts_at);
-    return ahead(start) ? [ymd(start)] : [];
-  }
   const from = fieldsToInstant(state.todayStr, "00:00");
-  const to = fieldsToInstant(addDays(state.todayStr, 7 * (count + 6)), "00:00");
-  return expandAll([ev], from, to).filter((o) => ahead(o.start)).slice(0, count).map((o) => o.date);
+  const to = ev.rrule ? fieldsToInstant(addDays(state.todayStr, 7 * (count + 6)), "00:00") : new Date(8.64e15);
+  return expandAll([ev], from, to).filter((o) => canStillSignUp(ev, o.start)).slice(0, count);
 }
 
 function buildSignupSheet(ev, occ) {
@@ -1949,21 +1947,21 @@ function buildSignupSheet(ev, occ) {
   wrap.appendChild(el("h3", null, `${ev.signup_label} sign-up`));
   const box = el("div", "group");
   // The date that was opened always shows, even when it's further out.
-  const dates = ev.rrule ? nextOccurrencesForEvent(ev, 6) : [occ.date];
-  if (!dates.includes(occ.date) && occ.date >= state.todayStr) dates.unshift(occ.date);
+  const occs = ev.rrule ? nextOccurrencesForEvent(ev, 6) : [occ];
+  if (!occs.some((o) => o.date === occ.date) && occ.day >= state.todayStr) occs.unshift(occ);
   const rows = state.signupsByEvent.get(ev.id) || [];
-  for (const d of dates) box.appendChild(buildSignupWeekRow(ev, d, rows.filter((r) => r.occurrence_date === d)));
+  for (const o of occs) box.appendChild(buildSignupWeekRow(ev, o, rows.filter((r) => r.occurrence_date === o.date)));
   wrap.appendChild(box);
   return wrap;
 }
 
-function buildSignupWeekRow(ev, dateStr, rowsForDate) {
+function buildSignupWeekRow(ev, occ, rowsForDate) {
   const row = el("div", "signup-wk");
-  row.appendChild(el("p", "signup-wk__date", fmtDate(dateStr, { weekday: "short", month: "short", day: "numeric" })));
+  row.appendChild(el("p", "signup-wk__date", fmtDate(occ.day, { weekday: "short", month: "short", day: "numeric" })));
   const slots = el("div", "signup-wk__slots");
   for (const r of rowsForDate) slots.appendChild(buildSignupTaken(r));
   const open = Math.max(0, (ev.signup_slots || 2) - rowsForDate.length);
-  if (open) slots.appendChild(buildSignupOpen(ev, dateStr, open));
+  if (open) slots.appendChild(buildSignupOpen(ev, occ, open));
   row.appendChild(slots);
   return row;
 }
@@ -1983,41 +1981,41 @@ function buildSignupTaken(r) {
   return slot;
 }
 
-function buildSignupOpen(ev, dateStr, open) {
+function buildSignupOpen(ev, occ, open) {
   const slot = el("div", "slot");
-  slot.appendChild(btn("btn", `Sign up (${plural(open, "spot")} left)`, () => claimSignupFlow(ev, dateStr)));
+  slot.appendChild(btn("btn", `Sign up (${plural(open, "spot")} left)`, () => claimSignupFlow(ev, occ)));
   if (state.isAdmin) {
-    const assign = btn("btn btn--assign", "Assign", () => assignSignupFlow(ev, dateStr));
+    const assign = btn("btn btn--assign", "Assign", () => assignSignupFlow(ev, occ));
     assign.title = "Put a name on this spot for someone who hasn't opened the app yet";
     slot.appendChild(assign);
   }
   return slot;
 }
 
-async function claimSignupFlow(ev, dateStr) {
+async function claimSignupFlow(ev, occ) {
   if (!(await ensureMember())) return;
-  const when = fmtDate(dateStr, { weekday: "short", month: "short", day: "numeric" });
+  const when = fmtDate(occ.day, { weekday: "short", month: "short", day: "numeric" });
   const note = await askSheet({
     title: `${ev.signup_label} on ${when}`, label: "Anything specific? (optional)",
     placeholder: "Brownies", confirm: "Sign me up", optional: true,
   });
   if (note === null) return;
   try {
-    addSignupLocal(await claimSignup(ev.id, dateStr, state.myUserId, note));
+    addSignupLocal(await claimSignup(ev.id, occ.date, state.myUserId, note));
     refreshSignupViews(ev.id);
     haptic();
     toast(`You're down for ${when}`, { kind: "ok" });
   } catch (e) { oops(e); }
 }
 
-async function assignSignupFlow(ev, dateStr) {
+async function assignSignupFlow(ev, occ) {
   const name = await askSheet({
-    title: `Assign ${ev.signup_label}`, body: fmtDate(dateStr, { weekday: "long", month: "long", day: "numeric" }),
+    title: `Assign ${ev.signup_label}`, body: fmtDate(occ.day, { weekday: "long", month: "long", day: "numeric" }),
     label: "Name", confirm: "Assign", maxLength: 60,
   });
   if (!name) return;
   try {
-    addSignupLocal(await assignSignup(ev.id, dateStr, name, ""));
+    addSignupLocal(await assignSignup(ev.id, occ.date, name, ""));
     refreshSignupViews(ev.id);
   } catch (e) { oops(e); }
 }
@@ -2030,10 +2028,10 @@ function nextOpenSignup() {
     if (!ev.signup_label) continue;
     const cap = ev.signup_slots || 2;
     const rows = state.signupsByEvent.get(ev.id) || [];
-    for (const d of nextOccurrencesForEvent(ev, 8)) {
-      const filled = rows.filter((r) => r.occurrence_date === d).length;
+    for (const o of nextOccurrencesForEvent(ev, 8)) {
+      const filled = rows.filter((r) => r.occurrence_date === o.date).length;
       if (filled < cap) {
-        if (!best || d < best.date) best = { date: d, ev, filled, cap };
+        if (!best || o.day < best.day) best = { date: o.date, day: o.day, ev, filled, cap };
         break; // only the soonest open date per event matters
       }
     }
@@ -2049,7 +2047,7 @@ function renderNeedsSnackNudge() {
   if (host.hidden) return;
   host.innerHTML = "";
   const mid = el("span", "nudge__mid", `${info.ev.signup_label} needed`);
-  mid.appendChild(el("small", null, `${fmtDate(info.date, { weekday: "short", month: "short", day: "numeric" })} · ${plural(info.cap - info.filled, "spot")} open`));
+  mid.appendChild(el("small", null, `${fmtDate(info.day, { weekday: "short", month: "short", day: "numeric" })} · ${plural(info.cap - info.filled, "spot")} open`));
   host.append(icon("basket", 19), mid, icon("right", 18));
   host.onclick = () => openSignup(info);
 }
@@ -2067,7 +2065,7 @@ function openEvent(occ) {
   const top = el("div", "ev__top");
   const acts = el("div", "ev__acts");
   acts.appendChild(iconBtn("share", "Share", () => shareEvent(occ), 21));
-  if (mine) acts.appendChild(iconBtn("edit", "Edit", () => closeSheet(dlg).then(() => openComposer("edit", ev, null)), 21));
+  if (mine) acts.appendChild(iconBtn("edit", "Edit", () => closeSheet(dlg).then(() => editOccurrence(occ)), 21));
   acts.appendChild(iconBtn("close", "Close", () => closeSheet(dlg)));
   top.append(catLabel(ev.category_id), acts);
   wrap.appendChild(top);
@@ -2079,7 +2077,7 @@ function openEvent(occ) {
     img.src = ev.photo_url;
     wrap.appendChild(img);
   }
-  wrap.appendChild(el("h2", "ev__title", occ.overrideTitle || ev.title));
+  wrap.appendChild(el("h2", "ev__title", occ.title));
 
   const facts = el("div", "card ev__facts");
   const fact = (ic, main, sub, href) => {
@@ -2093,14 +2091,19 @@ function openEvent(occ) {
   const rr = parseRRule(ev.rrule);
   const unit = { DAILY: "day", WEEKLY: "week", MONTHLY: "month" }[rr.freq];
   const repeats = unit ? (rr.interval > 1 ? `Every ${rr.interval} ${unit}s` : `Every ${unit}`) : "";
-  fact("clock", fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" }),
+  fact("clock", fmtDate(occ.day, { weekday: "long", month: "long", day: "numeric" }),
     [timeLabel(occ) + (ev.all_day ? "" : ` ${tzAbbrev(occ.start)}`), repeats].filter(Boolean).join(" · "));
-  const loc = occ.overrideLocation || ev.location;
+  if (occ.day !== occ.date) fact("repeat", "Moved for this date only", `Was ${fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" })}`);
+  else if (occ.change && !ev.all_day) {
+    const usual = usualTimeOn(ev, occ.date);
+    if (usual && +usual !== +occ.start) fact("repeat", "Different time for this date only", `Usually ${shortTime(usual)}`);
+  }
+  const loc = occ.location;
   if (loc) fact("pin", loc, "Open in Maps", `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`);
   if (ev.reminders && ev.reminders.length) fact("bell", `Reminder ${ev.reminders.map((r) => minutesToText(r.offset_minutes)).join(" and ")}`);
   wrap.appendChild(facts);
 
-  const note = (ev.description || "").trim();
+  const note = occ.note.trim();
   if (note) wrap.appendChild(el("p", "ev__desc", note));
 
   if (ev.asks_rsvp) {
@@ -2126,10 +2129,14 @@ function openEvent(occ) {
 
   if (mine && occ.recurring) {
     wrap.appendChild(btn("btn btn--big btn--danger-quiet", "Skip this date", async () => {
-      const day = fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" });
-      if (!(await confirmSheet({ title: "Skip this date?", body: `“${ev.title}” comes off the calendar on ${day}. The other dates stay.`, confirm: "Skip it", danger: true }))) return;
-      try { await cancelOccurrence(ev.id, occ.date); closeSheet(dlg); await loadData(); toast(`${day} skipped`); }
-      catch (e) { oops(e); }
+      const day = fmtDate(occ.day, { weekday: "long", month: "long", day: "numeric" });
+      if (!(await confirmSheet({ title: "Skip this date?", body: `“${occ.title}” comes off the calendar on ${day}. The other dates stay.`, confirm: "Skip it", danger: true }))) return;
+      try {
+        await changeOccurrence(ev.id, occ.date, { status: "cancelled" });
+        closeSheet(dlg);
+        await loadData();
+        toast(`${day} skipped`, { action: "Undo", onAction: () => restoreDate(occ) });
+      } catch (e) { oops(e); }
     }));
   }
   const by = eventCreatorName(ev);
@@ -2143,23 +2150,15 @@ function openEvent(occ) {
 
 function shareEvent(occ) {
   const ev = occ.event;
-  const dt = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-  const end = occ.end || new Date(occ.start.getTime() + 3600000);
-  const esc = (s) => String(s).replace(/([,;\\])/g, "\\$1").replace(/\n/g, "\\n");
-  const title = occ.overrideTitle || ev.title;
-  const ics = [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Connection Group Calendar//EN", "BEGIN:VEVENT",
-    `UID:${ev.id}-${occ.date}@connection-group`, `DTSTAMP:${dt(new Date())}`,
-    `DTSTART:${dt(occ.start)}`, `DTEND:${dt(end)}`, `SUMMARY:${esc(title)}`,
-    ev.location ? `LOCATION:${esc(ev.location)}` : null,
-    ev.description ? `DESCRIPTION:${esc(ev.description)}` : null,
-    "END:VEVENT", "END:VCALENDAR",
-  ].filter(Boolean).join("\r\n");
-  const blurb = `${title} — ${longDate(occ.start)}${ev.all_day ? "" : " " + shortTime(occ.start)}${ev.location ? " · " + ev.location : ""}`;
+  const title = occ.title;
+  const blurb = `${title} — ${longDate(occ.start)}${ev.all_day ? "" : " " + shortTime(occ.start)}${occ.location ? " · " + occ.location : ""}`;
   if (navigator.share) { navigator.share({ title, text: blurb }).catch(() => {}); return; }
+  saveFile(toIcs([occ]), `${title.replace(/[^\w]+/g, "-").toLowerCase().replace(/^-|-$/g, "")}.ics`);
+}
+function saveFile(ics, name) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
-  a.download = `${title.replace(/[^\w]+/g, "-").toLowerCase().replace(/^-|-$/g, "")}.ics`;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -2747,11 +2746,16 @@ function occForAttach(eventId, occDate) {
   const ev = state.events.find((e) => e.id === eventId);
   if (!ev) return null;
   const d = occDate || ymd(new Date(ev.starts_at));
-  const start = occDate
-    ? fieldsToInstant(occDate, ev.all_day ? "00:00" : hhmm(new Date(ev.starts_at)))
-    : new Date(ev.starts_at);
-  const durMs = ev.ends_at ? new Date(ev.ends_at) - new Date(ev.starts_at) : 0;
-  return { event: ev, start, end: durMs ? new Date(start.getTime() + durMs) : null, date: d, recurring: !!ev.rrule };
+  const occ = occurrenceOn(ev, d);
+  if (occ) return occ;
+  if (ev.exceptions.some((x) => x.occurrence_date === d && x.status === "cancelled")) return null;
+  // The series has since moved off that day: show it as it was when shared.
+  const first = new Date(ev.starts_at);
+  const start = fieldsToInstant(d, ev.all_day ? "00:00" : hhmm(first));
+  return {
+    event: ev, start, end: ev.ends_at ? new Date(+start + (new Date(ev.ends_at) - first)) : null, date: d, day: d,
+    recurring: false, change: null, title: ev.title, location: ev.location || "", note: ev.description || "",
+  };
 }
 
 function attachedEventCard(eventId, occDate) {
@@ -2767,7 +2771,7 @@ function upcomingOccurrences(limit, days = 120) {
   const from = fieldsToInstant(state.todayStr, "00:00");
   const to = new Date(from.getTime() + days * 86400000);
   const list = expandAll(state.events, from, to)
-    .filter((o) => o.date >= state.todayStr)
+    .filter((o) => o.day >= state.todayStr)
     .sort((a, b) => a.start - b.start);
   return limit ? list.slice(0, limit) : list;
 }
@@ -2928,9 +2932,22 @@ async function startNewEvent(prefillDate, seed) {
   openComposer("new", seed || null, prefillDate || state.selectedDate);
 }
 
-function openComposer(mode, ev, prefillDate) {
-  state.composer = { open: true, mode, eventId: ev && ev.id ? ev.id : null };
-  $("#composer-kicker").textContent = mode === "edit" ? "Edit event" : "New event";
+// Repeating events: change this date, or all of them?
+function editOccurrence(occ) {
+  if (!occ.recurring) { openComposer("edit", occ.event); return; }
+  actionSheet({ title: "What do you want to change?", items: [
+    { label: "Just this date", note: fmtDate(occ.day, { weekday: "long", month: "long", day: "numeric" }), icon: "calendar", onPick: () => openComposer("one", occ.event, null, occ) },
+    { label: "Every date", note: "The whole repeating event", icon: "repeat", onPick: () => openComposer("edit", occ.event) },
+  ] });
+}
+
+// mode: "new", "edit", or "one" for a single date (occ) of a repeating event.
+function openComposer(mode, ev, prefillDate, occ) {
+  state.composer = { open: true, mode, eventId: ev && ev.id ? ev.id : null, occ };
+  $("#composer-kicker").textContent = { edit: "Edit event", one: "Edit this date", new: "New event" }[mode];
+  $$("#composer .whole-only").forEach((n) => (n.hidden = mode === "one"));
+  $("#composer-note").hidden = mode !== "one";
+  $("#btn-reset-date").hidden = !(occ && occ.change);
   $("#form-msg").textContent = "";
   $("#btn-delete-event").hidden = mode !== "edit";
 
@@ -2965,6 +2982,19 @@ function openComposer(mode, ev, prefillDate) {
   $("#f-signup").checked = ev ? !!ev.signup_label : false;
   $("#f-signup-label").value = ev && ev.signup_label ? ev.signup_label : "";
   $("#f-signup-slots").value = ev && ev.signup_slots ? ev.signup_slots : 2;
+  if (occ) {
+    $("#composer-note").textContent = `Only ${fmtDate(occ.date, { weekday: "long", month: "long", day: "numeric" })} changes. Its RSVPs and sign-ups stay with it.`;
+    $("#f-title").value = occ.title;
+    $("#f-date").value = occ.day;
+    if (!ev.all_day) {
+      $("#f-start").value = hhmm(occ.start);
+      $("#f-end").value = occ.end ? hhmm(occ.end) : "";
+    }
+    $("#f-location").value = occ.location;
+    $("#f-desc").value = occ.note;
+    $("#f-freq").value = "";   // hides the repeat fields; saving one date never reads it
+  }
+  renderChangedDates(mode === "edit" ? ev : null);
   syncComposerDisabled();
   state.composer.initial = composerValues();
 
@@ -2975,14 +3005,55 @@ function openComposer(mode, ev, prefillDate) {
   if (mode === "new") $("#f-title").focus();
 }
 
+// Editing the whole series: upcoming dates that differ from it, each with a way back.
+function renderChangedDates(ev) {
+  const host = $("#f-changes");
+  host.innerHTML = "";
+  const rows = ((ev && ev.rrule && ev.exceptions) || [])
+    .filter((x) => x.occurrence_date >= state.todayStr && usualTimeOn(ev, x.occurrence_date))
+    .sort((a, b) => a.occurrence_date.localeCompare(b.occurrence_date));
+  if (!rows.length) return;
+  const box = el("div", "group");
+  for (const x of rows) {
+    const line = el("div", "line");
+    const md = { weekday: "short", month: "short", day: "numeric" };
+    const at = x.override_starts_at && new Date(x.override_starts_at);
+    const what = x.status === "cancelled" ? "Skipped"
+      : at && ymd(at) !== x.occurrence_date ? `Moved to ${fmtDate(ymd(at), md)}` : at && !ev.all_day ? `Starts at ${shortTime(at)}` : "Changed";
+    const label = el("span", null, fmtDate(x.occurrence_date, md));
+    label.appendChild(el("small", null, what));
+    line.append(label, btn("btn btn--small", "Put back", async () => {
+      try {
+        await resetOccurrence(ev.id, x.occurrence_date);
+        await loadData();
+        renderChangedDates(state.events.find((e) => e.id === ev.id));
+        toast(`${fmtDate(x.occurrence_date, md)} is back to normal`, { kind: "ok" });
+      } catch (e) { oops(e); }
+    }));
+    box.appendChild(line);
+  }
+  host.append(el("h3", "sect", "Dates that differ"), box);
+}
+// Undo a change or skip: occ is how the date was before it.
+async function restoreDate(occ) {
+  try {
+    if (!occ.change) await resetOccurrence(occ.event.id, occ.date);
+    else {
+      const { id, event_id, occurrence_date, ...was } = occ.change;
+      await changeOccurrence(event_id, occurrence_date, was);
+    }
+    await loadData();
+  } catch (e) { oops(e); }
+}
+
 // Everything typed so far, to tell whether closing would lose anything.
-const composerValues = () => JSON.stringify([...$("#form-event").elements].map((i) => (i.type === "checkbox" ? i.checked : i.value)));
+const composerValues = () => JSON.stringify([...$("#form-event").elements].filter((i) => i.type !== "button").map((i) => (i.type === "checkbox" ? i.checked : i.value)));
 function composerDirty() {
   return composerValues() !== state.composer.initial;
 }
 async function closeComposer(force) {
   if (!force && composerDirty()) {
-    const edit = state.composer.mode === "edit";
+    const edit = state.composer.mode !== "new";
     const ok = await confirmSheet({
       title: edit ? "Discard your changes?" : "Discard this event?",
       body: "What you typed won't be saved.", confirm: "Discard", cancel: "Keep editing", danger: true,
@@ -3012,6 +3083,7 @@ async function saveComposer() {
     return;
   }
   const allday = $("#f-allday").checked;
+  const one = state.composer.mode === "one" ? state.composer.occ : null;
 
   let starts_at, ends_at = null;
   if (allday) {
@@ -3028,6 +3100,7 @@ async function saveComposer() {
       ends_at = end.toISOString();
     }
   }
+  if (one) { await saveOneDate(one, { title, date, starts_at, ends_at }, fail); return; }
   const remind = $("#f-remind").value;
   const payload = {
     title,
@@ -3059,6 +3132,39 @@ async function saveComposer() {
     if (payload.signup_label && dropped.includes("signup_label")) {
       toast("Event saved, but the sign-up sheet isn't set up on the server yet, so it wasn't turned on.", { kind: "error", ms: 7000 });
     }
+  } catch (e) { fail(friendly(e)); }
+  finally { $("#btn-save-event").disabled = false; }
+}
+
+// Keeps only what differs from the series, so later edits to the series still
+// reach everything that wasn't changed here.
+async function saveOneDate(occ, { title, date, starts_at, ends_at }, fail) {
+  const ev = occ.event;
+  const usual = usualTimeOn(ev, occ.date);
+  if (!usual) { fail("This event no longer happens on that date. Close this and open it again."); return; }
+  const usualEnd = ev.ends_at && !ev.all_day ? +usual + (new Date(ev.ends_at) - new Date(ev.starts_at)) : 0;
+  const sameTime = +new Date(starts_at) === +usual && (ends_at ? +new Date(ends_at) : 0) === usualEnd;
+  const differs = (sel, whole) => { const v = $(sel).value.trim(); return v === (whole || "").trim() ? null : v; };
+  const change = {
+    status: "modified",
+    override_title: title === ev.title ? null : title,
+    override_location: differs("#f-location", ev.location),
+    override_description: differs("#f-desc", ev.description),
+    override_starts_at: sameTime ? null : starts_at,
+    override_ends_at: sameTime ? null : ends_at,
+  };
+  const same = sameTime && Object.values(change).every((v) => v === null || v === "modified");
+  $("#btn-save-event").disabled = true;
+  try {
+    if (!same) await changeOccurrence(ev.id, occ.date, change);
+    else if (occ.change) await resetOccurrence(ev.id, occ.date);
+    closeComposer(true);
+    const [y, m] = date.split("-").map(Number);
+    state.visible = { year: y, month: m };
+    state.selectedDate = date;
+    state.focusedKey = occKey(occ);
+    await loadData();
+    toast("Changed this date only", { action: "Undo", onAction: () => restoreDate(occ) });
   } catch (e) { fail(friendly(e)); }
   finally { $("#btn-save-event").disabled = false; }
 }
@@ -3100,28 +3206,37 @@ function openCategories() {
   openSheet($("#dialog-categories"));
 }
 
+// ---------- this calendar in a phone's own calendar app ----------
 function exportIcs() {
-  const dt = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-  const esc = (s) => String(s).replace(/([,;\\])/g, "\\$1").replace(/\n/g, "\\n");
-  const now = new Date();
-  const from = new Date(now.getTime() - 90 * 86400000);
-  const to = new Date(now.getTime() + 365 * 86400000);
-  const occ = expandAll(state.events, from, to);
-  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Connection Group Calendar//EN"];
-  for (const o of occ) {
-    const end = o.end || new Date(o.start.getTime() + 3600000);
-    lines.push("BEGIN:VEVENT",
-      `UID:${o.event.id}-${o.date}@connection-group`, `DTSTAMP:${dt(now)}`,
-      `DTSTART:${dt(o.start)}`, `DTEND:${dt(end)}`, `SUMMARY:${esc(o.overrideTitle || o.event.title)}`);
-    if (o.event.location) lines.push(`LOCATION:${esc(o.event.location)}`);
-    lines.push("END:VEVENT");
-  }
-  lines.push("END:VCALENDAR");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar" }));
-  a.download = "connection-group-calendar.ics";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  const now = Date.now();
+  const occ = expandAll(state.events, new Date(now - 90 * 86400000), new Date(now + 365 * 86400000));
+  saveFile(toIcs(occ), "connection-group-calendar.ics");
+  toast("Calendar file saved. Open it to add the events.");
+}
+const isApple = () => isIos() || /Macintosh/.test(navigator.userAgent);
+async function openSubscribe(fresh = false) {
+  const row = $("#lnk-subscribe"), again = $("#sub-new");
+  row.disabled = again.disabled = true;
+  try {
+    const url = await calendarUrl(fresh);
+    if (!(await calendarWorks(url))) throw new Error("The calendar link isn't working yet. Try again later.");
+    $("#sub-apple").href = appleLink(url);
+    $("#sub-google").href = googleLink(url);
+    $("#sub-copy").onclick = async () => {
+      try { await navigator.clipboard.writeText(url); toast("Link copied", { kind: "ok" }); }
+      catch { askSheet({ title: "Copy this link", label: "Calendar link", value: url, confirm: "Done", maxLength: 500 }); }
+    };
+    // The one that fits this device comes first.
+    const [first, second] = isApple() ? ["#sub-apple", "#sub-google"] : ["#sub-google", "#sub-apple"];
+    $(first).classList.add("btn--primary");
+    $(second).classList.remove("btn--primary");
+    $("#sub-buttons").prepend($(first), $(second));
+    $("#sub-android").hidden = !/Android/.test(navigator.userAgent);
+    openSheet($("#dialog-subscribe"));
+    if (fresh) toast("New link ready. Add the calendar again with it.", { kind: "ok" });
+  } catch (e) {
+    oops(/calendar_link/.test(e && e.message) ? new Error("The calendar link isn't set up yet.") : e);
+  } finally { row.disabled = again.disabled = false; }
 }
 
 // ---------- auth ----------
@@ -3256,12 +3371,10 @@ function openDeepLinkedEvent() {
   // Reminders name the date. Without one, a series opens at its next occurrence.
   const want = new URLSearchParams(location.search).get("date");
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(want || "");
-  const from = fieldsToInstant(valid ? want : state.todayStr, "00:00");
-  const occs = ev.rrule ? expandAll([ev], from, new Date(+from + 400 * 86400000)) : [];
-  const occ = valid ? occs.find((o) => o.date === want) : occs[0];
-  if (occ) { openEvent(occ); return; }
-  const start = new Date(ev.starts_at);
-  openEvent({ event: ev, start, end: ev.ends_at ? new Date(ev.ends_at) : null, date: ymd(start), recurring: !!ev.rrule });
+  const from = fieldsToInstant(state.todayStr, "00:00");
+  const occ = valid && ev.rrule ? occurrenceOn(ev, want)
+    : (ev.rrule && expandAll([ev], from, new Date(+from + 400 * 86400000))[0]) || occForAttach(ev.id, null);
+  if (occ) openEvent(occ); else toast(`“${ev.title}” isn't on that day anymore.`);
 }
 
 // ---------- coming back to the app ----------
@@ -3632,6 +3745,15 @@ function wireControls() {
     try { await deleteEvent(ev.id); closeComposer(true); await loadData(); toast("Event deleted"); }
     catch (e) { $("#form-msg").textContent = friendly(e); }
   };
+  $("#btn-reset-date").onclick = async () => {
+    const { occ } = state.composer;
+    try {
+      await resetOccurrence(occ.event.id, occ.date);
+      closeComposer(true);
+      await loadData();
+      toast("This date matches the others again", { action: "Undo", onAction: () => restoreDate(occ) });
+    } catch (e) { $("#form-msg").textContent = friendly(e); }
+  };
   $("#f-allday").onchange = syncComposerDisabled;
   $("#f-freq").onchange = syncComposerDisabled;
   $("#f-signup").onchange = syncComposerDisabled;
@@ -3711,7 +3833,12 @@ function wireControls() {
   $("#me-push").onchange = (e) => setReminders(e.target.checked);
   $("#me-chat").onchange = (e) => setChatMuted(!e.target.checked);
   $("#me-install").onclick = installApp;
-  $("#lnk-export").onclick = () => { exportIcs(); toast("Calendar file saved. Open it to add the events."); };
+  $("#lnk-subscribe").onclick = () => openSubscribe();
+  $("#lnk-export").onclick = exportIcs;
+  $("#sub-new").onclick = async () => {
+    if (!(await confirmSheet({ title: "Make a new link?", body: "Your old link stops working, so calendars you already added it to stop updating. Use this if someone else got hold of it.", confirm: "New link" }))) return;
+    openSubscribe(true);
+  };
   refreshRemindersButton();
 
   // admin
