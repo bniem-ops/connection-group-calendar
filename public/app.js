@@ -1964,7 +1964,7 @@ function updateNames(key) {
       const going = people.map((g) => (g.uid === state.myUserId ? "You" : g.name));
       const shown = short && going.length > 3 ? [...going.slice(0, 2), `${going.length - 2} more`] : going;
       const line = el("div", "who__going");
-      line.append(avatarStack(people, short ? 3 : 5), el("span", "who__names", listPhrase(shown) + (short ? (shown.length === 1 && going[0] !== "You" ? " is coming" : " are coming") : "")));
+      line.append(avatarStack(people, short ? 3 : 5), el("span", "who__names", listPhrase(shown) + (short ? (shown.length === 1 && going[0] !== "You" ? " is going" : " are going") : "")));
       node.appendChild(line);
       if (short) return;
     }
