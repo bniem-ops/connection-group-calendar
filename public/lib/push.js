@@ -3,6 +3,7 @@
 import { supabase } from "./supabase.js";
 import { VAPID_PUBLIC_KEY } from "../config.js";
 import { ensureAnonSession, getSession } from "./auth.js";
+import { personFor } from "./devices.js";
 
 export function pushSupported() {
   return (
@@ -46,7 +47,8 @@ export async function subscribe() {
   if (perm !== "granted") throw new Error("Notification permission was not granted.");
 
   await ensureAnonSession();
-  const session = await getSession();
+  // A linked device acts as its person, and the database only accepts that id.
+  const person = await personFor(await getSession());
   const reg = await getReg();
 
   let sub = await reg.pushManager.getSubscription();
@@ -57,7 +59,7 @@ export async function subscribe() {
     });
   }
 
-  let error = await saveSubscription(session.user.id, sub);
+  let error = await saveSubscription(person, sub);
   if (error) {
     // The saved row belongs to an earlier identity on this device (e.g. before
     // signing in as admin). A fresh subscription gets its own row.
@@ -66,7 +68,7 @@ export async function subscribe() {
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
     });
-    error = await saveSubscription(session.user.id, sub);
+    error = await saveSubscription(person, sub);
   }
   if (error) throw error;
 }
