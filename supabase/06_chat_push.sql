@@ -10,7 +10,8 @@
 --      APP_URL (https://bniem-ops.github.io/connection-group-calendar).
 --      SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected automatically.
 --   3. Database -> Extensions -> enable `pg_net`.
---   4. Fill PROJECT_REF and the same WEBHOOK_SECRET below, then run this file.
+--   4. Fill the same WEBHOOK_SECRET below, then run this file. (A copy of the app
+--      on another Supabase project also needs its own address in the url.)
 --
 -- This uses pg_net directly rather than the Database Webhooks UI, which needs
 -- the `supabase_functions` schema that isn't provisioned on every project.
@@ -27,7 +28,7 @@ set search_path = public
 as $$
 begin
   perform net.http_post(
-    url     := 'https://PROJECT_REF.supabase.co/functions/v1/notify-message',
+    url     := 'https://lrsekqkvxrxxotpxdaym.supabase.co/functions/v1/notify-message',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-webhook-secret', 'WEBHOOK_SECRET'
