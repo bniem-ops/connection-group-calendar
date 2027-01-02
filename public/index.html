@@ -17,7 +17,15 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=33" />
+  <link rel="stylesheet" href="styles.css?v=35" />
+  <!-- Before the first paint, so the app never flashes the usual colors first. -->
+  <script>
+    try {
+      const mode = localStorage.getItem("gc.mode"), root = document.documentElement;
+      root.dataset.theme = localStorage.getItem("gc.theme") || "paper";
+      root.toggleAttribute("data-dark", mode === "dark" || (mode !== "light" && matchMedia("(prefers-color-scheme: dark)").matches));
+    } catch (e) { /* ignore */ }
+  </script>
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -274,6 +282,11 @@
         <label class="line" id="me-chat-line"><span>Chat messages<small id="me-chat-hint">A notification for each new message</small></span><input id="me-chat" class="switch" disabled type="checkbox" role="switch" /></label>
       </div>
 
+      <h3 class="sect" id="me-theme-title">Theme on this device</h3>
+      <div class="themes js-themes" role="radiogroup" aria-labelledby="me-theme-title"></div>
+      <div class="seg modes js-modes" role="radiogroup" aria-label="Light or dark"></div>
+      <p class="muted modenote js-modenote" role="status"></p>
+
       <h3 class="sect">Your devices</h3>
       <div class="rows">
         <button id="me-add-device" class="row" type="button"><span data-icon="devices" data-size="20"></span><span class="row__label">Add another device</span><span data-icon="right" data-size="18"></span></button>
@@ -330,7 +343,7 @@
     </form>
   </dialog>
 
-  <!-- First minute after joining: name, then notifications -->
+  <!-- First minute after joining: name, theme, then notifications -->
   <dialog id="dialog-welcome" class="sheet sheet--welcome" data-locked>
     <form id="welcome-name" class="sheet__body welcome" novalidate hidden>
       <img class="welcome__mark" src="icons/icon.svg" alt="" width="84" height="84" />
@@ -344,6 +357,14 @@
       <button id="welcome-linked" class="btn btn--text" type="button">I already use the app on another device</button>
       <button id="welcome-skip" class="btn btn--text" type="button">Skip for now</button>
     </form>
+    <div id="welcome-theme" class="sheet__body welcome" hidden>
+      <h2 id="welcome-theme-title" class="welcome__title">Pick a theme</h2>
+      <p class="welcome__text">Only you see it. To change it later, tap the circle at the top right.</p>
+      <div class="themes js-themes" role="radiogroup" aria-labelledby="welcome-theme-title"></div>
+      <div class="seg modes js-modes" role="radiogroup" aria-label="Light or dark"></div>
+      <p class="muted modenote js-modenote" role="status"></p>
+      <button id="welcome-theme-go" class="btn btn--primary btn--big btn--wide" type="button">Continue</button>
+    </div>
     <div id="welcome-notify" class="sheet__body welcome" hidden>
       <span class="sent__ico ico" data-icon="bell" data-size="30"></span>
       <h2 id="welcome-notify-title" class="welcome__title">Want reminders?</h2>
@@ -520,6 +541,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=33"></script>
+  <script type="module" src="app.js?v=35"></script>
 </body>
 </html>
