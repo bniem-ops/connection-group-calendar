@@ -37,5 +37,10 @@ export const ADMIN_EMAILS = [
 // from the upcoming events in it, so it can't fall out of date.
 export const MEETING_CATEGORY = "Weekly C-Group";
 
+// The translation readings open in on bible.com. To change it, open any chapter
+// there in the one you want and copy both parts from the address:
+// bible.com/bible/59/GEN.1.ESV is id 59, name "ESV". (NIV is 111, NLT is 116.)
+export const BIBLE_VERSION = { id: 59, name: "ESV" };
+
 // Reminder offsets (minutes before start) pre-filled on a new event.
 export const DEFAULT_REMINDER_OFFSETS = [1440, 60];

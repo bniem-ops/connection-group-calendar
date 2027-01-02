@@ -612,10 +612,19 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .line select#learned-about, .line select#p-book { max-width: 72%; text-overflow: ellipsis; }
 
 .planhead__sub { font-size: 14.5px; color: var(--muted); margin-top: 5px; }
+a.btn, a.iconbtn, a.row { text-decoration: none; }
+a.row { color: inherit; }
+.hero .biblebtn { background: var(--card); color: var(--accent); }
+.hero .biblebtn + .btn { margin-top: 10px; }
+.biblelinks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.biblelinks__label { width: 100%; font-size: 14px; }
+.hero .biblelinks .btn { margin: 0; min-height: 44px; }
 .planprog { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 14px; font-weight: 600; }
 .planprog__track { flex: 1; height: 8px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }
 .planprog__fill { height: 100%; border-radius: 99px; background: var(--accent); }
-.planday { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 54px; padding: 8px 14px; }
+.planday { display: flex; align-items: center; }
+.planday__open { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; min-height: 54px; padding: 8px 14px; }
+.planday__read { margin-right: 6px; color: var(--accent); }
 .planday + .planday { border-top: 1px solid var(--line); }
 .planday__num { width: 30px; text-align: center; font-size: 15px; font-weight: 600; color: var(--muted); }
 .planday__mid { flex: 1; min-width: 0; font: 600 16.5px/1.3 var(--serif); }
@@ -707,7 +716,7 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 @media (hover: hover) {
   .btn:hover:not(:disabled), .rsvp-btn:hover, .navbtn:hover { filter: brightness(0.96); }
   .iconbtn:hover, .row:hover, .agenda__row:hover, .cat-row:hover, .emoji-pop button:hover { background: var(--sunk); }
-  a.fact:hover, .planday:not(.planday--today):not(:disabled):hover, .plancard__open:hover { background: var(--sunk); }
+  a.fact:hover, .planday:not(.planday--today):has(.planday__open:not(:disabled):hover), .plancard__open:hover { background: var(--sunk); }
 }
 @media (min-width: 700px) {
   .sheet:not(.sheet--welcome) { margin: auto; max-width: 480px; border-radius: 22px; max-height: min(820px, calc(100dvh - 60px)); }

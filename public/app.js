@@ -3,7 +3,7 @@
 // >=1100px: categories, month and week side by side; chat and reading slide in.
 
 import { supabase } from "./lib/supabase.js";
-import { APP_URL, GROUP_TIMEZONE, MEETING_CATEGORY } from "./config.js";
+import { APP_URL, BIBLE_VERSION, GROUP_TIMEZONE, MEETING_CATEGORY } from "./config.js";
 import {
   fetchCategories, fetchEvents, saveEvent, deleteEvent, changeOccurrence, resetOccurrence,
   updateEventTiming, createCategory, updateCategory, deleteCategory,
@@ -30,6 +30,7 @@ import {
   planLength, planDate, planEnd, planLastShown, planStatus, planHidden, planDayOn,
   parsePassages, bookPassages, BOOKS,
 } from "./lib/plans.js";
+import { passageLinks } from "./lib/bible.js";
 import {
   fetchSignups, claimSignup, assignSignup, deleteSignup, subscribeSignups,
 } from "./lib/signup.js";
@@ -827,6 +828,46 @@ function planProgress(plan) {
   prog.append(track, el("span", "planprog__label", got === total ? "All read" : `${got} of ${total} read`));
   return prog;
 }
+// Links out to the Bible app. Real links, not buttons: phones only hand a tap
+// over to another app when it lands on one.
+const bibleTitle = () => (isDesktop() ? "Read on Bible.com" : "Read in the Bible app");
+function bibleLink(cls, { label, url }, text) {
+  const a = el("a", cls);
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener";
+  a.append(icon("book", 18));
+  if (text) a.append(text);
+  a.setAttribute("aria-label", `Read ${label} in the ${BIBLE_VERSION.name} on Bible.com`);
+  return a;
+}
+// Under a day's passage: one button, or one per passage when there are several.
+function addBibleLinks(host, reference) {
+  const links = passageLinks(reference);
+  if (!links.length) return;
+  if (links.length === 1) { host.appendChild(bibleLink("btn btn--wide biblebtn", links[0], bibleTitle())); return; }
+  const box = el("div", "biblelinks");
+  box.appendChild(el("p", "biblelinks__label", bibleTitle()));
+  for (const l of links) box.appendChild(bibleLink("btn btn--small biblebtn", l, l.label));
+  host.appendChild(box);
+}
+function pickPassage(links) {
+  actionSheet({
+    title: bibleTitle(),
+    top: (close) => {
+      const rows = el("div", "rows");
+      for (const l of links) {
+        const a = bibleLink("row", l);
+        a.append(el("span", "row__label", l.label), icon("right", 18));
+        a.addEventListener("click", () => close());
+        rows.appendChild(a);
+      }
+      return rows;
+    },
+    items: [],
+  });
+}
+
 function openPlan(id) {
   Object.assign(state.reading, { sub: "plan", planId: id, planExpanded: false, whoExpanded: false, postsShown: 5 });
   renderReading();
@@ -940,6 +981,7 @@ function renderPlan(host, plan) {
   if (!joined) {
     if (status !== "ended") head.appendChild(btn("btn btn--primary btn--big btn--wide", "Join this plan", () => setJoined(plan, true)));
   } else if (todays) {
+    addBibleLinks(head, todays.reference);
     if (mine.has(todays.day_index)) {
       const done = el("p", "hero__done");
       done.append(icon("check", 18), `You've read today's: ${todays.reference}`);
@@ -970,14 +1012,23 @@ function renderPlan(host, plan) {
   for (const d of shown) {
     const dstr = planDate(plan, d.day_index);
     const read = mine.has(d.day_index);
-    const rw = btn("planday" + (dstr === today ? " planday--today" : "") + (dstr < today ? " planday--past" : ""), "", () => tapPlanDay(plan, d, read));
+    const line = el("div", "planday" + (dstr === today ? " planday--today" : "") + (dstr < today ? " planday--past" : ""));
+    const rw = btn("planday__open", "", () => tapPlanDay(plan, d, read));
     rw.disabled = !joined;
     rw.appendChild(el("span", "planday__num", String(d.day_index)));
     const mid = el("span", "planday__mid", d.reference);
     mid.appendChild(el("small", null, (dstr === today ? "Today" : fmtDate(dstr, { weekday: "short", month: "short", day: "numeric" }))));
     rw.appendChild(mid);
     if (read) { const c = icon("check", 20); c.classList.add("planday__check"); rw.appendChild(c); rw.setAttribute("aria-label", `Day ${d.day_index}, ${d.reference}, read`); }
-    days.appendChild(rw);
+    line.appendChild(rw);
+    const links = passageLinks(d.reference);
+    if (links.length === 1) line.appendChild(bibleLink("iconbtn planday__read", links[0]));
+    else if (links.length) {
+      const pick = iconBtn("book", `Read ${d.reference} on Bible.com`, () => pickPassage(links), 18);
+      pick.classList.add("planday__read");
+      line.appendChild(pick);
+    }
+    days.appendChild(line);
   }
   if (shown.length < plan.days.length) {
     days.appendChild(btn("rd-more", `See all ${total} days`, () => { state.reading.planExpanded = true; renderReading(); }));
@@ -1453,6 +1504,7 @@ function buildPlanHero(plan, d, date) {
   const name = btn("hero__plan", "", () => openPlan(plan.id));
   name.append(el("span", null, `${plan.name} · Day ${d.day_index} of ${planLength(plan)}`), icon("right", 16));
   hero.append(name, el("h2", "hero__ref", d.reference));
+  addBibleLinks(hero, d.reference);
   if (read) {
     const done = el("div", "hero__done");
     done.append(icon("check", 18), el("span", null, "Read"));

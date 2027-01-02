@@ -151,6 +151,9 @@ Under **Reading → Plans**:
 - Admins add and edit plans (type a line per day, or fill in a whole book).
 - Anyone in the group can join. Each joined plan's passage shows under **Today**.
 - Each plan has a **What we're learning** feed for posts about a day or the whole plan.
+- Each day's passage links to bible.com, which opens the Bible app if it's installed
+  and the browser if not. The translation is `BIBLE_VERSION` in `public/config.js`.
+  A chapter range opens at its first chapter. Lines that aren't a passage get no link.
 - A plan hides a week after its last day (`HIDE_AFTER_DAYS` in `public/lib/plans.js`).
   Nothing is deleted, and admins can still open it under "Hidden plans".
 
