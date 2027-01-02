@@ -182,6 +182,13 @@ re-running 13 or 16.
 Run `supabase/18_category_colors.sql` at any time. It only changes categories still on
 their original color; change any of them later in the app under Admin > Categories.
 
+### 17. Replies and photos in chat
+Run `supabase/20_chat_replies_photos.sql` after `16_devices.sql`, before deploying the app
+version that uses it. It creates a private `chat-photos` storage bucket that only people in
+the group can read. The app shrinks photos before sending, and uploads stop at 900 MB to
+stay inside the free plan's 1 GB. The script's result shows how much is used, so re-run it
+to check. Deleting a message deletes its photo.
+
 ---
 
 ## Local development

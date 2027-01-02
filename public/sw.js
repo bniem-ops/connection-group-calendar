@@ -30,6 +30,7 @@ const SHELL = [
   "./lib/push.js",
   "./lib/calendar.js",
   "./lib/chat.js",
+  "./lib/photos.js",
   "./lib/scripture.js",
   "./lib/plans.js",
   "./lib/signup.js",
