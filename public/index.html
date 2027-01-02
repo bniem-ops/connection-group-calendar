@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=28" />
+  <link rel="stylesheet" href="styles.css?v=29" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -105,10 +105,14 @@
           <button id="chat-jump" class="jump" type="button" hidden>Latest</button>
 
           <form id="chat-form" class="cchat">
+            <div id="draft-reply" class="draftcard draftcard--reply" hidden></div>
+            <div id="draft-photo" class="draftcard" hidden></div>
             <div id="draft-card" class="draftcard" hidden></div>
             <div id="emoji-pop" class="emoji-pop" hidden></div>
             <div class="cchat__row">
               <button id="attach-open" class="iconbtn" type="button" aria-label="Attach an event" title="Attach an event"><span data-icon="calendar"></span></button>
+              <button id="photo-open" class="iconbtn" type="button" aria-label="Add a photo" title="Add a photo"><span data-icon="photo"></span></button>
+              <input id="photo-input" type="file" accept="image/*" hidden />
               <div class="cchat__box">
                 <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Message the group" aria-label="Message" enterkeyhint="send"></textarea>
                 <button id="chat-emoji" class="iconbtn" type="button" aria-label="Emoji"><span data-icon="smile"></span></button>
@@ -222,6 +226,19 @@
   <dialog id="dialog-event" class="sheet" aria-label="Event">
     <div class="sheet__grab"></div>
     <div id="event-scroll" class="sheet__body"></div>
+  </dialog>
+
+  <!-- One chat photo, full screen -->
+  <dialog id="photo-view" class="photoview" aria-labelledby="photo-who">
+    <div class="photoview__bar">
+      <p id="photo-who" class="photoview__who"></p>
+      <button id="photo-close" class="iconbtn" type="button" aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <img id="photo-full" class="photoview__img" alt="" />
+    <div class="photoview__bar photoview__bar--foot">
+      <button id="photo-reply" class="btn" type="button"><span data-icon="reply" data-size="20"></span>Reply</button>
+      <button id="photo-more" class="btn" type="button"><span data-icon="more" data-size="20"></span>More</button>
+    </div>
   </dialog>
 
   <!-- Attach an event to a chat message -->
@@ -472,6 +489,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=28"></script>
+  <script type="module" src="app.js?v=29"></script>
 </body>
 </html>

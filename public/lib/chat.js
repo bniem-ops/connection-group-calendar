@@ -2,13 +2,18 @@
 
 import { supabase } from "./supabase.js";
 import { fetchAll } from "./pages.js";
+import { deletePhoto } from "./photos.js";
 
 // members(display_name) alone is ambiguous now that message_reactions also
 // links messages<->members, so pin the join to the user_id FK explicitly.
-const MSG_COLS =
-  "id, body, created_at, edited_at, deleted_at, user_id, " +
-  "attached_event_id, attached_occurrence_date, " +
-  "members!messages_user_id_fkey(display_name)";
+// "*" keeps the chat working if the app goes live before the script that adds
+// the reply and photo columns (20_chat_replies_photos.sql).
+const MSG_COLS = "*, members!messages_user_id_fkey(display_name)";
+const named = (m) => ({ ...m, display_name: m.members ? m.members.display_name : null });
+
+// Stored as the text of a photo sent without one, so that notifications and
+// phones still on an older version have something to show.
+export const PHOTO_BODY = "📷 Photo";
 
 // The newest messages, oldest-first for display. The members() join pulls the
 // poster's name in one round trip. upTo (a created_at) reads further back; that
@@ -23,14 +28,19 @@ export async function fetchMessages(limit = 100, upTo = null) {
   if (upTo) q = q.lte("created_at", upTo);
   const { data, error } = await q;
   if (error) throw error;
-  return (data || [])
-    .map((m) => ({ ...m, display_name: m.members ? m.members.display_name : null }))
-    .reverse();
+  return (data || []).map(named).reverse();
 }
 
-// attach: { eventId, occurrenceDate } | null
-export async function sendMessage(userId, body, attach) {
-  const row = { user_id: userId, body };
+// Particular messages, for quoting ones further back than what's loaded.
+export async function fetchMessagesById(ids) {
+  const { data, error } = await supabase.from("messages").select(MSG_COLS).in("id", ids.slice(0, 100));
+  if (error) throw error;
+  return (data || []).map(named);
+}
+
+// attach: { eventId, occurrenceDate } | null. extra: { reply_to?, photo_path?, photo_w?, photo_h? }
+export async function sendMessage(userId, body, attach, extra = {}) {
+  const row = { user_id: userId, body, ...extra };
   if (attach && attach.eventId) {
     row.attached_event_id = attach.eventId;
     row.attached_occurrence_date = attach.occurrenceDate || null;
@@ -38,7 +48,7 @@ export async function sendMessage(userId, body, attach) {
   const { data, error } = await supabase
     .from("messages")
     .insert(row)
-    .select("id, body, created_at, user_id, attached_event_id, attached_occurrence_date")
+    .select("*")
     .single();
   if (error) throw error;
   return data;
@@ -68,10 +78,16 @@ export async function editMessage(id, body) {
   if (error) throw error;
 }
 
-export async function removeMessage(id) {
+export async function removeMessage(id, photoPath) {
+  const gone = { deleted_at: new Date().toISOString(), body: "[removed]" };
+  if (photoPath) {
+    // The photo first: the message is what shows it's yours to delete.
+    await deletePhoto(photoPath);
+    Object.assign(gone, { photo_path: null, photo_w: null, photo_h: null });
+  }
   const { error } = await supabase
     .from("messages")
-    .update({ deleted_at: new Date().toISOString(), body: "[removed]" })
+    .update(gone)
     .eq("id", id);
   if (error) throw error;
 }

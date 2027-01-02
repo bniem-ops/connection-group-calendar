@@ -1,5 +1,7 @@
 -- DANGER: drops every Group Calendar table and all its data.
 -- Only use this if you want to start the schema over from scratch.
+-- Chat photos are files, so this can't delete them: empty the `chat-photos`
+-- bucket first, in the dashboard under Storage.
 
 select cron.unschedule(jobname) from cron.job where jobname in ('send-reminders', 'trim-cron-history');
 drop table if exists link_codes         cascade;
@@ -40,3 +42,5 @@ drop function if exists is_admin()      cascade;
 drop function if exists set_updated_at() cascade;
 drop function if exists check_signup_capacity() cascade;
 drop function if exists delete_plan_reflections() cascade;
+drop function if exists check_message_photo() cascade;
+drop function if exists chat_photos_have_room() cascade;
