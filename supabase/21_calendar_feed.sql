@@ -79,7 +79,7 @@ language sql stable security definer set search_path = public as $$
         'id', e.id, 'title', e.title, 'description', e.description, 'location', e.location,
         'starts_at', e.starts_at, 'ends_at', e.ends_at, 'all_day', e.all_day,
         'rrule', e.rrule, 'recurrence_end', e.recurrence_end, 'updated_at', e.updated_at,
-        'exceptions', coalesce((select jsonb_agg(to_jsonb(x)) from event_exceptions x where x.event_id = e.id), '[]')
+        'exceptions', coalesce((select jsonb_agg(to_jsonb(x) - 'override_address') from event_exceptions x where x.event_id = e.id), '[]')
       ) order by e.starts_at, e.id) from events e), '[]'))
    where exists (
      select 1 from calendar_links c

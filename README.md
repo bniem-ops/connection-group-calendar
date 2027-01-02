@@ -208,6 +208,16 @@ gets their own private link. It stops when they make a new one, or when their ro
 removed from `group_access`. Calendar apps choose how often to check: iPhones follow their
 Fetch New Data setting, and Google can take up to a day.
 
+### 19. Addresses for Open in Maps
+Run `supabase/22_place_address.sql` after `21_calendar_feed.sql`, just before deploying the
+app version that uses it. No function needs redeploying. Events get an **Address** next to
+**Where**: people see the name, and **Open in Maps** uses the address. Places used before
+are offered while adding an event. Addresses stay out of reminders and subscribed calendars.
+
+The script also splits events that had an address and a household name together in
+**Where**. Its result lists every place before and after; the end of the file has a line
+for fixing any that came out wrong.
+
 ---
 
 ## Local development
@@ -262,5 +272,5 @@ See `docs/architecture.md` for the full list. The main ones:
 - **iPhone push** needs the app added to the Home Screen and permission granted;
   delivery is best-effort.
 - **Reminders go out within about 5 minutes** of their set time.
-- **Changing one date** covers its title, day, time, place and note. Category, reminders,
+- **Changing one date** covers its title, day, time, place, address and note. Category, reminders,
   RSVP and sign-up settings belong to the whole series.
