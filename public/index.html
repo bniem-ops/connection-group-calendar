@@ -17,14 +17,14 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=26" />
+  <link rel="stylesheet" href="styles.css?v=27" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
   <header class="topbar">
     <div class="topbar__id">
       <h1 class="topbar__title">Connection Group</h1>
-      <p class="topbar__sub">Mercy Hill &middot; Gilbert/Niemerski &middot; Tuesdays 7 PM</p>
+      <p class="topbar__sub">Mercy Hill &middot; Gilbert/Niemerski<span class="js-meets"></span></p>
     </div>
     <div class="topbar__actions">
       <button id="btn-reading" class="navbtn" type="button" aria-pressed="false"><span data-icon="book" data-size="20"></span>Reading</button>
@@ -43,7 +43,7 @@
         <header class="viewhead">
           <div class="viewhead__id">
             <h1 class="viewhead__title">Connection Group</h1>
-            <p class="viewhead__sub">Gilbert/Niemerski &middot; Tuesdays 7 PM</p>
+            <p class="viewhead__sub">Gilbert/Niemerski<span class="js-meets"></span></p>
           </div>
           <span class="viewhead__right">
             <button class="iconbtn js-reminders" type="button" aria-label="Turn on reminders" hidden><span data-icon="bell"></span></button>
@@ -83,7 +83,6 @@
           <aside id="weekrail" class="rail rail--right"></aside>
         </div>
 
-        <button id="fab" class="fab" type="button" aria-label="Add an event"><span data-icon="plus" data-size="26"></span></button>
       </section>
 
       <!-- ===== Chat tab ===== -->
@@ -246,7 +245,7 @@
       <h3 class="sect">Notifications on this device</h3>
       <div class="group">
         <label class="line"><span>Event reminders<small id="me-push-hint" hidden></small></span><input id="me-push" class="switch" disabled type="checkbox" role="switch" /></label>
-        <label class="line" id="me-chat-line"><span>Chat messages<small>A notification for each new message</small></span><input id="me-chat" class="switch" disabled type="checkbox" role="switch" /></label>
+        <label class="line" id="me-chat-line"><span>Chat messages<small id="me-chat-hint">A notification for each new message</small></span><input id="me-chat" class="switch" disabled type="checkbox" role="switch" /></label>
       </div>
 
       <h3 class="sect">Your devices</h3>
@@ -432,6 +431,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=26"></script>
+  <script type="module" src="app.js?v=27"></script>
 </body>
 </html>

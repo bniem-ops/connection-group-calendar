@@ -3,7 +3,7 @@
 // >=1100px: categories, month and week side by side; chat and reading slide in.
 
 import { supabase } from "./lib/supabase.js";
-import { APP_URL, GROUP_TIMEZONE } from "./config.js";
+import { APP_URL, GROUP_TIMEZONE, MEETING_CATEGORY } from "./config.js";
 import {
   fetchCategories, fetchEvents, saveEvent, deleteEvent, cancelOccurrence,
   updateEventTiming, createCategory, updateCategory, deleteCategory,
@@ -15,7 +15,7 @@ import {
   fetchReactions, addReaction, removeReaction,
   fetchMe, markRead, setMuted,
 } from "./lib/chat.js";
-import { monthGridDays, weekOf, addDays } from "./lib/calendar.js";
+import { monthGridDays, weekOf, addDays, usualTime } from "./lib/calendar.js";
 import {
   fetchReadings, addReading, updateReading, deleteReading, subscribeReadings,
   fetchPlans, joinPlan, leavePlan, savePlan, deletePlan,
@@ -55,6 +55,7 @@ const SMOOTH = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" :
 const isDesktop = () => matchMedia("(min-width: 1100px)").matches;
 
 const state = {
+  pushOn: false,                    // notifications reach this device
   ready: false,                     // signed in, allowed in, first load done
   loaded: false,                    // has anything to show (fresh or cached)
   loadFailed: false,
@@ -360,6 +361,7 @@ function occurrencesForGrid() {
 function renderAll() {
   const { days, map } = occurrencesForGrid();
   state.occByDate = map;
+  renderMeets();
   renderMonthBar();
   renderWeekhead();
   renderGrid(days);
@@ -370,6 +372,15 @@ function renderAll() {
   renderLeftRail();
   renderWeekRail();
   refreshMe();
+}
+
+// "Tuesdays 6:45 PM" in the header, from the meetings actually coming up.
+function renderMeets() {
+  const cats = new Set(state.categories.filter((c) => c.name.trim().toLowerCase() === MEETING_CATEGORY.toLowerCase()).map((c) => c.id));
+  const evs = state.events.filter((e) => !e.all_day && cats.has(e.category_id));
+  const now = new Date();
+  const when = usualTime(expandAll(evs, now, new Date(now.getTime() + 120 * 86400000)).map((o) => o.start));
+  $$(".js-meets").forEach((s) => { s.textContent = when ? ` · ${when}` : ""; });
 }
 
 function renderMonthBar() {
@@ -551,6 +562,11 @@ function renderDaySection() {
   const head = el("div", "dayhead");
   head.appendChild(el("h2", "dayhead__label", fmtDate(sel, { weekday: "long", month: "long", day: "numeric" })));
   if (sel === state.todayStr) head.appendChild(el("span", "dayhead__tag", "Today"));
+  if (state.loaded && (state.occByDate.get(sel) || []).length) {
+    const add = btn("btn btn--small btn--primary", "Add", () => startNewEvent(sel), "plus");
+    add.setAttribute("aria-label", "Add an event");
+    head.appendChild(add);
+  }
   host.appendChild(head);
 
   if (!state.loaded) {
@@ -1664,18 +1680,31 @@ async function ensureMember() {
   if (!state.members.has(state.myUserId)) return changeName();
   return true;
 }
+// Somebody else's name that matches, ignoring capitals and extra spaces, or "".
+function nameTaken(name) {
+  const plain = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
+  return ([...state.members].find(([id, n]) => id !== state.myUserId && plain(n) === plain(name)) || [])[1] || "";
+}
 // Ask for (or change) the name the group sees. -> true once it's saved.
 async function changeName() {
   const current = state.members.get(state.myUserId) || "";
-  const name = await askSheet({
-    title: current ? "Change your name" : "What's your name?",
-    body: "This is how the group sees you in RSVPs, readings and chat.",
-    label: "Name", value: current, placeholder: "First name and last initial", maxLength: 60,
-    // The moment someone would otherwise become a second person.
-    alt: current ? null : { label: "I already use the app on another device", onPick: enterDeviceCode },
-  });
-  if (!name) return false;
-  if (name === current) return true;
+  let name = current, taken = "";
+  for (;;) {
+    name = await askSheet({
+      title: taken ? `“${taken}” is already taken` : current ? "Change your name" : "What's your name?",
+      body: taken
+        ? "If that's you on another device, use the link below and keep everything in one place. If not, add your last name or initial so people can tell you apart."
+        : "This is how the group sees you in RSVPs, readings and chat.",
+      label: "Name", value: name, placeholder: "First name and last initial", maxLength: 60,
+      // The moment someone would otherwise become a second person.
+      alt: current && !taken ? null : { label: taken ? "That's me on another device" : "I already use the app on another device", onPick: enterDeviceCode },
+    });
+    if (!name) return false;
+    if (name === current) return true;
+    try { state.members = await fetchMembers(); } catch { /* use the list we have */ }
+    taken = nameTaken(name);
+    if (!taken) break;
+  }
   try {
     await setDisplayName(state.myUserId, name);
     state.members.set(state.myUserId, name);
@@ -1764,13 +1793,15 @@ function renderBringing(container, occ) {
 // Distinct from RSVP: claiming a slot doesn't answer "are you coming", and
 // each occurrence caps at ev.signup_slots.
 function nextOccurrencesForEvent(ev, count) {
+  // Once something has started, it's too late to sign up for it.
+  const ahead = (start) => (ev.all_day ? ymd(start) >= state.todayStr : start > new Date());
   if (!ev.rrule) {
-    const d = ymd(new Date(ev.starts_at));
-    return d >= state.todayStr ? [d] : [];
+    const start = new Date(ev.starts_at);
+    return ahead(start) ? [ymd(start)] : [];
   }
   const from = fieldsToInstant(state.todayStr, "00:00");
   const to = fieldsToInstant(addDays(state.todayStr, 7 * (count + 6)), "00:00");
-  return expandAll([ev], from, to).slice(0, count).map((o) => o.date);
+  return expandAll([ev], from, to).filter((o) => ahead(o.start)).slice(0, count).map((o) => o.date);
 }
 
 function buildSignupSheet(ev, occ) {
@@ -2028,6 +2059,10 @@ function renderChatLog(toBottom) {
   const msgs = state.chat.msgs;
   const joined = (a, b) => a && b && a.user_id === b.user_id && ymd(new Date(a.created_at)) === ymd(new Date(b.created_at)) &&
     Math.abs(new Date(b.created_at) - new Date(a.created_at)) < 5 * 60000;
+  if (state.chat.more) {
+    const b = btn("btn btn--text chatlog__more", "Show earlier messages", loadEarlier);
+    log.appendChild(b);
+  }
   let lastDay = "";
   msgs.forEach((m, i) => {
     const dt = new Date(m.created_at);
@@ -2182,11 +2217,44 @@ async function markReadNow() {
   if (state.myUserId) { try { await markRead(state.myUserId); } catch { /* ignore */ } }
 }
 
+const CHAT_PAGE = 150;
+let readingBack = false;
+// Reached the top of the chat: put the messages before it above, without moving
+// what's on screen.
+async function loadEarlier() {
+  if (readingBack || !state.chat.more || !state.chat.loaded) return;
+  readingBack = true;
+  const log = $("#chat-log"), b = $(".chatlog__more");
+  if (b) { b.disabled = true; b.textContent = "Loading"; }
+  try {
+    const page = await fetchMessages(CHAT_PAGE, state.chat.msgs[0].created_at);
+    const have = new Set(state.chat.msgs.map((m) => m.id));
+    const rows = page.filter((m) => !have.has(m.id));
+    const reax = await fetchReactions(rows.map((m) => m.id)).catch(() => []);
+    state.chat.more = page.length === CHAT_PAGE && rows.length > 0;
+    for (const m of rows) if (state.chat.seen) state.chat.seen.add(m.id);
+    state.chat.msgs = [...rows, ...state.chat.msgs];
+    state.chat.reax.push(...reax);
+    const fromEnd = log.scrollHeight - log.scrollTop;
+    renderChatLog();
+    log.scrollTop = log.scrollHeight - fromEnd;
+  } catch (e) {
+    if (b) { b.disabled = false; b.textContent = "Couldn't load. Tap to try again"; }
+    console.warn(e);
+  } finally { readingBack = false; }
+}
+
 async function loadChat() {
   try {
-    const [msgs, me] = await Promise.all([fetchMessages(150), fetchMe(state.myUserId)]);
+    const [msgs, me] = await Promise.all([fetchMessages(CHAT_PAGE), fetchMe(state.myUserId)]);
+    // Keep earlier pages already read back to, unless so much was said meanwhile
+    // that the two no longer meet.
+    const ids = new Set(msgs.map((m) => m.id));
+    const had = state.chat.msgs;
+    const earlier = had.some((m) => ids.has(m.id)) ? had.filter((m) => !ids.has(m.id) && m.created_at < msgs[0].created_at && !m._pending && !m._failed) : [];
+    if (!earlier.length) state.chat.more = msgs.length === CHAT_PAGE;
     // Keep anything still sending or failed; the server doesn't have it.
-    state.chat.msgs = [...msgs, ...state.chat.msgs.filter((m) => m._pending || m._failed)];
+    state.chat.msgs = [...earlier, ...msgs, ...had.filter((m) => m._pending || m._failed)];
     state.chat.loaded = true;
     if (me) { state.chat.muted = !!me.chat_muted; state.chat.lastReadAt = me.last_read_at; }
     await reloadReax();
@@ -2268,12 +2336,13 @@ function enterChat() {
 
 function refreshMuteBtn() {
   const b = $("#chat-mute");
-  const label = state.chat.muted ? "Turn on chat notifications" : "Mute chat notifications";
+  const off = state.chat.muted || !state.pushOn;
+  const label = off ? "Turn on chat notifications" : "Mute chat notifications";
   b.innerHTML = "";
-  b.appendChild(icon(state.chat.muted ? "bellOff" : "bell"));
+  b.appendChild(icon(off ? "bellOff" : "bell"));
   b.setAttribute("aria-label", label);
   b.title = label;
-  b.onclick = () => setChatMuted(!state.chat.muted);
+  b.onclick = () => (state.pushOn ? setChatMuted(!state.chat.muted) : openMe());
 }
 async function setChatMuted(next) {
   state.chat.muted = next;
@@ -2618,6 +2687,8 @@ async function saveComposer() {
     if (en) {
       let end = fieldsToInstant(date, en);
       if (end <= new Date(starts_at)) end = new Date(end.getTime() + 86400000);
+      // 10 PM to 1 AM runs past midnight; 8 PM to 7 PM is a slip.
+      if (end - new Date(starts_at) > 12 * 3600000 && en <= st) { fail("The end time is before the start time."); return; }
       ends_at = end.toISOString();
     }
   }
@@ -2781,7 +2852,8 @@ async function refreshRemindersButton() {
   const say = (t) => { hint.textContent = t; hint.hidden = !t; };
   if (!pushSupported()) {
     box.disabled = true;
-    $("#me-chat").disabled = true;
+    state.pushOn = false;
+    refreshChatSwitch();
     const ios = isIos() && !isInstalled();
     say(ios ? "On iPhone, add the app to your Home Screen first" : "This browser can't show notifications");
     bells.forEach((b) => { b.hidden = !ios; b.onclick = openMe; });
@@ -2791,7 +2863,8 @@ async function refreshRemindersButton() {
   const blocked = st.permission === "denied";
   box.checked = st.subscribed;
   box.disabled = blocked && !st.subscribed;
-  $("#me-chat").disabled = !st.subscribed;
+  state.pushOn = st.subscribed;
+  refreshChatSwitch();
   say(blocked ? "Blocked. Allow notifications for this app in your device settings." : "");
   // The header bell is an invitation: once reminders are on it goes away.
   bells.forEach((b) => { b.hidden = st.subscribed || blocked; b.onclick = () => setReminders(true); });
@@ -2812,9 +2885,18 @@ function refreshMe() {
   $("#me-name").textContent = name || "Add your name";
   $("#me-sub").textContent = state.isAdmin ? "Admin" : name ? plural(state.members.size, "person", "people") + " in the group" : "So the group knows who you are";
   $("#me-edit").textContent = name ? "Edit name" : "Add name";
-  $("#me-chat").checked = !state.chat.muted;
+  refreshChatSwitch();
   $("#me-install").hidden = isInstalled() || !(installEvent || isIos());
   $("#me-tz").textContent = `All times are ${tzAbbrev()}`;
+}
+// Chat notifications need this device's reminders on first, so the switch only
+// looks on when they would really arrive.
+function refreshChatSwitch() {
+  const on = state.pushOn;
+  $("#me-chat").disabled = !on;
+  $("#me-chat").checked = on && !state.chat.muted;
+  $("#me-chat-hint").textContent = on ? "A notification for each new message" : "Turn on event reminders first";
+  refreshMuteBtn();
 }
 function openMe() {
   refreshMe();
@@ -3125,7 +3207,6 @@ function wireControls() {
 
   // composer
   $("#btn-new-event").onclick = () => startNewEvent(state.selectedDate);
-  $("#fab").onclick = () => startNewEvent(state.selectedDate);
   $("#btn-cancel-event").onclick = () => closeComposer(false);
   $("#btn-delete-event").onclick = async () => {
     const ev = state.events.find((x) => x.id === state.composer.eventId);
@@ -3183,7 +3264,10 @@ function wireControls() {
   }, 160));
   log.addEventListener("click", () => input.blur());
   const far = () => log.scrollHeight - log.scrollTop - log.clientHeight > 320;
-  log.addEventListener("scroll", () => { $("#chat-jump").hidden = !far(); }, { passive: true });
+  log.addEventListener("scroll", () => {
+    $("#chat-jump").hidden = !far();
+    if (log.scrollTop < 200 && far() && !$(".chatlog__more")?.textContent.startsWith("Couldn't")) loadEarlier();
+  }, { passive: true });
   $("#chat-jump").onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: SMOOTH });
   $("#chat-emoji").onclick = toggleEmojiPop;
   $("#attach-open").onclick = openAttachPicker;

@@ -1,25 +1,13 @@
 // Data access + realtime for the daily scripture reading log (`readings`).
 
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./pages.js";
 
 // Pin the members join to the user_id FK explicitly - cheap insurance against
 // the "more than one relationship" ambiguity that bit the chat query.
 const COLS =
   "id, user_id, reading_date, reference, note, plan_id, plan_day, kind, created_at, updated_at, " +
   "members!readings_user_id_fkey(display_name)";
-
-// Supabase returns at most 1000 rows per request, and a few people on a few
-// plans pass that within months. make() builds a fresh query for each page.
-const PAGE = 1000;
-async function fetchAll(make) {
-  const out = [];
-  for (;;) {
-    const { data, error } = await make().range(out.length, out.length + PAGE - 1);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < PAGE) return out;
-  }
-}
 
 // Whole log, newest day first, oldest entry first within a day. The client
 // buckets by reading_date, same as it does for RSVPs.

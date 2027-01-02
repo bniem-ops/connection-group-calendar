@@ -1,7 +1,7 @@
 // Calendar date helpers: month-grid days, week ranges, day arithmetic.
 // Pure date math in GROUP_TIMEZONE - no DOM, no framework.
 
-import { fieldsToInstant, ymd, zonedParts, zonedTimeToInstant } from "./tz.js";
+import { fieldsToInstant, formatTime, ymd, zonedParts, zonedTimeToInstant } from "./tz.js";
 
 const WD_ORDER = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -51,4 +51,18 @@ export function monthGridDays(year, month) {
     });
   }
   return out;
+}
+
+// "Tuesdays 6:45 PM": the most common day and time among these start instants
+// (earliest wins a tie), or "" if there are none.
+const DAY_NAMES = { Sun: "Sundays", Mon: "Mondays", Tue: "Tuesdays", Wed: "Wednesdays", Thu: "Thursdays", Fri: "Fridays", Sat: "Saturdays" };
+export function usualTime(starts) {
+  const n = new Map();
+  for (const s of [...starts].sort((a, b) => a - b)) {
+    const k = `${DAY_NAMES[zonedParts(s).weekday]} ${formatTime(s).replace(":00", "")}`;
+    n.set(k, (n.get(k) || 0) + 1);
+  }
+  let best = "";
+  for (const [k, c] of n) if (c > (n.get(best) || 0)) best = k;
+  return best;
 }

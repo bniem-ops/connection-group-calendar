@@ -1,6 +1,7 @@
 // Data access for categories and events.
 
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./pages.js";
 
 export async function fetchCategories() {
   const { data, error } = await supabase
@@ -12,27 +13,23 @@ export async function fetchCategories() {
 }
 
 export async function fetchEvents() {
+  const table = (name) => fetchAll(() => supabase.from(name).select("*").order("id"));
   const [events, reminders, exceptions] = await Promise.all([
-    supabase.from("events").select("*"),
-    supabase.from("event_reminders").select("*"),
-    supabase.from("event_exceptions").select("*"),
+    table("events"), table("event_reminders"), table("event_exceptions"),
   ]);
-  if (events.error) throw events.error;
-  if (reminders.error) throw reminders.error;
-  if (exceptions.error) throw exceptions.error;
 
   const byEvent = (rows, key) => {
     const m = new Map();
-    for (const r of rows || []) {
+    for (const r of rows) {
       if (!m.has(r[key])) m.set(r[key], []);
       m.get(r[key]).push(r);
     }
     return m;
   };
-  const rem = byEvent(reminders.data, "event_id");
-  const exc = byEvent(exceptions.data, "event_id");
+  const rem = byEvent(reminders, "event_id");
+  const exc = byEvent(exceptions, "event_id");
 
-  return (events.data || []).map((e) => ({
+  return events.map((e) => ({
     ...e,
     reminders: rem.get(e.id) || [],
     exceptions: exc.get(e.id) || [],
@@ -115,21 +112,19 @@ export async function cancelOccurrence(eventId, occurrenceDate) {
 // RSVP + members (per-device anonymous auth uid)
 // ---------------------------------------------------------------------------
 
-// All RSVP rows. Small table; the client buckets them by `${event_id}:${date}`.
+// All RSVP rows, every page of them. The client buckets them by `${event_id}:${date}`.
 export async function fetchRsvps() {
-  const { data, error } = await supabase
+  return fetchAll(() => supabase
     .from("rsvps")
-    .select("event_id, occurrence_date, user_id, status, note");
-  if (error) throw error;
-  return data || [];
+    .select("event_id, occurrence_date, user_id, status, note")
+    .order("id"));
 }
 
 // user_id -> display_name
 export async function fetchMembers() {
-  const { data, error } = await supabase.from("members").select("user_id, display_name");
-  if (error) throw error;
+  const rows = await fetchAll(() => supabase.from("members").select("user_id, display_name").order("user_id"));
   const m = new Map();
-  for (const r of data || []) m.set(r.user_id, r.display_name);
+  for (const r of rows) m.set(r.user_id, r.display_name);
   return m;
 }
 

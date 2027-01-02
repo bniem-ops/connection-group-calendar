@@ -32,5 +32,9 @@ export const ADMIN_EMAILS = [
   "ebniemerski@gmail.com",
 ];
 
+// The category your regular meetings use. The header ("Tuesdays 6:45 PM") is read
+// from the upcoming events in it, so it can't fall out of date.
+export const MEETING_CATEGORY = "Weekly C-Group";
+
 // Reminder offsets (minutes before start) pre-filled on a new event.
 export const DEFAULT_REMINDER_OFFSETS = [1440, 60];

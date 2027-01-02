@@ -1,6 +1,7 @@
 // Group chat data access + realtime, backed by the `messages` table.
 
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./pages.js";
 
 // members(display_name) alone is ambiguous now that message_reactions also
 // links messages<->members, so pin the join to the user_id FK explicitly.
@@ -9,14 +10,18 @@ const MSG_COLS =
   "attached_event_id, attached_occurrence_date, " +
   "members!messages_user_id_fkey(display_name)";
 
-// Recent history, oldest-first for display. The members() join pulls the
-// poster's name in one round trip.
-export async function fetchMessages(limit = 100) {
-  const { data, error } = await supabase
+// The newest messages, oldest-first for display. The members() join pulls the
+// poster's name in one round trip. upTo (a created_at) reads further back; that
+// message itself comes again, so two sent at the same instant are never missed.
+export async function fetchMessages(limit = 100, upTo = null) {
+  let q = supabase
     .from("messages")
     .select(MSG_COLS)
     .order("created_at", { ascending: false })
+    .order("id")
     .limit(limit);
+  if (upTo) q = q.lte("created_at", upTo);
+  const { data, error } = await q;
   if (error) throw error;
   return (data || [])
     .map((m) => ({ ...m, display_name: m.members ? m.members.display_name : null }))
@@ -73,13 +78,15 @@ export async function removeMessage(id) {
 
 // ---- reactions ----
 export async function fetchReactions(messageIds) {
-  if (!messageIds.length) return [];
-  const { data, error } = await supabase
+  // The ids go in the address, which has a length limit.
+  const groups = [];
+  for (let i = 0; i < messageIds.length; i += 100) groups.push(messageIds.slice(i, i + 100));
+  const lists = await Promise.all(groups.map((ids) => fetchAll(() => supabase
     .from("message_reactions")
     .select("message_id, user_id, emoji")
-    .in("message_id", messageIds);
-  if (error) throw error;
-  return data || [];
+    .in("message_id", ids)
+    .order("message_id").order("user_id").order("emoji"))));
+  return lists.flat();
 }
 
 export async function addReaction(userId, messageId, emoji) {
