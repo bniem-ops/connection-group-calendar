@@ -52,7 +52,9 @@ import {
 import {
   icon, hydrateIcons, avatar, haptic, openSheet, closeSheet, toast, confirmSheet, askSheet, actionSheet,
 } from "./lib/ui.js";
-import { THEMES, chosenTheme, applyTheme, chooseTheme, paintSystemBar } from "./lib/themes.js";
+import {
+  THEMES, MODES, chosenTheme, chosenMode, applyTheme, chooseTheme, chooseMode, followDevice,
+} from "./lib/themes.js";
 import { fieldsToInstant, ymd, zonedParts, formatTime, formatDateTime } from "./lib/tz.js";
 
 const $ = (s) => document.querySelector(s);
@@ -3462,11 +3464,21 @@ function drawThemePickers() {
     label.append(input, art, el("span", "theme__name", t.name));
     return label;
   })));
+  $$(".js-modes").forEach((host, n) => host.replaceChildren(...MODES.map((m) => {
+    const label = el("label", "seg__tab mode", m.name), input = el("input");
+    input.type = "radio"; input.name = `mode-${n}`; input.value = m.id;
+    input.onchange = () => { chooseMode(m.id); haptic(); markTheme(); };
+    label.prepend(input);
+    return label;
+  })));
   markTheme();
 }
 function markTheme() {
-  const id = chosenTheme() || THEMES[0].id;
+  const id = chosenTheme() || THEMES[0].id, mode = chosenMode();
+  const theme = THEMES.find((t) => t.id === id);
   for (const i of $$(".js-themes input")) i.checked = i.value === id;
+  for (const i of $$(".js-modes input")) { i.checked = i.value === mode; i.disabled = !!theme.alwaysDark; }
+  for (const p of $$(".js-modenote")) p.textContent = theme.alwaysDark ? `${theme.name} is always dark` : "";
 }
 function openMe() {
   refreshMe();
@@ -3851,7 +3863,7 @@ function wireControls() {
 
   applyTheme();
   drawThemePickers();
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paintSystemBar);
+  followDevice();
 
   const net = () => { $("#offline").hidden = navigator.onLine; };
   window.addEventListener("offline", net);

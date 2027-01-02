@@ -17,9 +17,15 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=34" />
+  <link rel="stylesheet" href="styles.css?v=35" />
   <!-- Before the first paint, so the app never flashes the usual colors first. -->
-  <script>try { document.documentElement.dataset.theme = localStorage.getItem("gc.theme") || "paper"; } catch (e) { /* ignore */ }</script>
+  <script>
+    try {
+      const mode = localStorage.getItem("gc.mode"), root = document.documentElement;
+      root.dataset.theme = localStorage.getItem("gc.theme") || "paper";
+      root.toggleAttribute("data-dark", mode === "dark" || (mode !== "light" && matchMedia("(prefers-color-scheme: dark)").matches));
+    } catch (e) { /* ignore */ }
+  </script>
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -278,6 +284,8 @@
 
       <h3 class="sect" id="me-theme-title">Theme on this device</h3>
       <div class="themes js-themes" role="radiogroup" aria-labelledby="me-theme-title"></div>
+      <div class="seg modes js-modes" role="radiogroup" aria-label="Light or dark"></div>
+      <p class="muted modenote js-modenote" role="status"></p>
 
       <h3 class="sect">Your devices</h3>
       <div class="rows">
@@ -353,6 +361,8 @@
       <h2 id="welcome-theme-title" class="welcome__title">Pick a theme</h2>
       <p class="welcome__text">Only you see it. To change it later, tap the circle at the top right.</p>
       <div class="themes js-themes" role="radiogroup" aria-labelledby="welcome-theme-title"></div>
+      <div class="seg modes js-modes" role="radiogroup" aria-label="Light or dark"></div>
+      <p class="muted modenote js-modenote" role="status"></p>
       <button id="welcome-theme-go" class="btn btn--primary btn--big btn--wide" type="button">Continue</button>
     </div>
     <div id="welcome-notify" class="sheet__body welcome" hidden>
@@ -531,6 +541,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=34"></script>
+  <script type="module" src="app.js?v=35"></script>
 </body>
 </html>

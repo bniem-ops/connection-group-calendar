@@ -7,25 +7,21 @@ import { THEMES } from "../public/lib/themes.js";
 
 const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const css = read("public/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-const NIGHT = "@media (prefers-color-scheme: dark) {";
-const start = css.indexOf(NIGHT), end = css.indexOf("\n}", start) + 2;
-const parts = { day: css.slice(0, start), night: css.slice(start + NIGHT.length, end), always: css.slice(end) };
-
-function vars(part, selector) {
-  const at = part.indexOf(`${selector} {`);
-  if (at < 0) return null;
-  const body = part.slice(at, part.indexOf("}", at));
-  return Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-}
 const BASE = ":root, [data-theme]";
-// The same order the browser applies them in.
+const NIGHT = ":root:where([data-dark]), [data-theme]:where([data-dark] *)";
+const own = (id) => `[data-theme="${id}"]`;
+const ownNight = (id) => `${own(id)}:where([data-dark], [data-dark] *)`;
+
+function block(selector) {
+  const at = css.indexOf(`\n${selector} {`);
+  if (at < 0) return null;
+  const body = css.slice(at, css.indexOf("}", at));
+  return { at, vars: Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()])) };
+}
+// These selectors all weigh the same, so the later one in the file wins.
 function colors(id, night) {
-  const own = `[data-theme="${id}"]`;
-  return {
-    ...vars(parts.day, BASE), ...vars(parts.day, own),
-    ...(night ? { ...vars(parts.night, BASE), ...vars(parts.night, own) } : {}),
-    ...vars(parts.always, own),
-  };
+  const blocks = [BASE, own(id), ...(night ? [NIGHT, ownNight(id)] : [])].map(block).filter(Boolean);
+  return Object.assign({}, ...blocks.sort((a, b) => a.at - b.at).map((b) => b.vars));
 }
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const mix = (a, b, pct) => a.map((v, i) => v * (parseFloat(pct) / 100) + b[i] * (1 - parseFloat(pct) / 100));
@@ -44,6 +40,14 @@ const categories = [...read("supabase/18_category_colors.sql").matchAll(/'#\w{6}
 test("every theme has its own colors, and the picker offers no others", () => {
   const inCss = new Set([...css.matchAll(/\[data-theme="(\w+)"\]/g)].map((m) => m[1]));
   assert.deepEqual([...inCss].sort(), THEMES.map((t) => t.id).filter((id) => id !== "paper").sort());
+});
+
+test("every theme is either always dark or has a dark version", () => {
+  assert.ok(block(BASE) && block(NIGHT));
+  for (const t of THEMES) {
+    if (t.id !== "paper") assert.equal(!!block(ownNight(t.id)), !t.alwaysDark, t.name);
+    if (t.alwaysDark) assert.deepEqual(colors(t.id, true), colors(t.id, false), t.name);
+  }
 });
 
 for (const { id, name } of THEMES) for (const night of [false, true]) {

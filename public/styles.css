@@ -20,7 +20,7 @@
    preview in the theme picker carries its own data-theme, so it has to start
    from here too, not from the theme the page is using. */
 :root, [data-theme] {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --bg: #f5f3ef;
   --card: #ffffff;
@@ -78,52 +78,54 @@
   --line: rgba(42, 28, 32, 0.1); --line-strong: rgba(42, 28, 32, 0.2);
   --accent: #9c3556; --accent-soft: #f8dfe6; --brass: #d77b95;
 }
-@media (prefers-color-scheme: dark) {
-  :root, [data-theme] {
-    --bg: #171512;
-    --card: #23201b;
-    --sunk: #2f2b25;
-    --bar: rgba(23, 21, 18, 0.88);
-    --text: #f1ece3;
-    --muted: #aea595;
-    --line: rgba(255, 244, 226, 0.1);
-    --line-strong: rgba(255, 244, 226, 0.2);
-    --accent: #e5b367;
-    --on-accent: #2a1c05;
-    --accent-soft: #3d301b;
-    --brass: #d9a455;
-    --danger: #f0998b;
-    --danger-soft: #42241f;
-    --ok: #9fcba6;
-    --ok-soft: #24352a;
-    --cat-ink: 32%; --cat-fill: 30%; --raised: #4a443a;
-    --scrim: rgba(0, 0, 0, 0.6);
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-up: 0 8px 30px rgba(0, 0, 0, 0.55);
-  }
-  [data-theme="garden"] {
-    --bg: #121712; --card: #1d241e; --sunk: #29322a; --bar: rgba(18, 23, 18, 0.88);
-    --text: #eaf1e8; --muted: #a3b1a3;
-    --line: rgba(232, 255, 232, 0.1); --line-strong: rgba(232, 255, 232, 0.2);
-    --accent: #8fcf9f; --on-accent: #0d2615; --accent-soft: #24392a; --brass: #6fb583;
-    --raised: #3e4a40;
-  }
-  [data-theme="coast"] {
-    --bg: #10151b; --card: #1a222b; --sunk: #27313c; --bar: rgba(16, 21, 27, 0.88);
-    --text: #e8eff6; --muted: #9fb0c0;
-    --line: rgba(226, 241, 255, 0.1); --line-strong: rgba(226, 241, 255, 0.2);
-    --accent: #8dc2f2; --on-accent: #08233b; --accent-soft: #1f3448; --brass: #5f9fd8;
-    --raised: #3b4855;
-  }
-  [data-theme="blossom"] {
-    --bg: #1a1315; --card: #271d20; --sunk: #35282c; --bar: rgba(26, 19, 21, 0.88);
-    --text: #f5e9ec; --muted: #b9a3a9;
-    --line: rgba(255, 230, 237, 0.1); --line-strong: rgba(255, 230, 237, 0.2);
-    --accent: #f2a3b8; --on-accent: #3d0f1d; --accent-soft: #432631; --brass: #dd829c;
-    --raised: #4f3d43;
-  }
+/* Dark versions. lib/themes.js puts data-dark on the page when the person chose
+   Dark, or matches a device that is dark. :where() adds no weight, so the
+   always-dark themes further down still win. */
+:root:where([data-dark]), [data-theme]:where([data-dark] *) {
+  color-scheme: dark;
+  --bg: #171512;
+  --card: #23201b;
+  --sunk: #2f2b25;
+  --bar: rgba(23, 21, 18, 0.88);
+  --text: #f1ece3;
+  --muted: #aea595;
+  --line: rgba(255, 244, 226, 0.1);
+  --line-strong: rgba(255, 244, 226, 0.2);
+  --accent: #e5b367;
+  --on-accent: #2a1c05;
+  --accent-soft: #3d301b;
+  --brass: #d9a455;
+  --danger: #f0998b;
+  --danger-soft: #42241f;
+  --ok: #9fcba6;
+  --ok-soft: #24352a;
+  --cat-ink: 32%; --cat-fill: 30%; --raised: #4a443a;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-up: 0 8px 30px rgba(0, 0, 0, 0.55);
 }
-/* These two are dark whatever the phone is set to, so they spell out every color. */
+[data-theme="garden"]:where([data-dark], [data-dark] *) {
+  --bg: #121712; --card: #1d241e; --sunk: #29322a; --bar: rgba(18, 23, 18, 0.88);
+  --text: #eaf1e8; --muted: #a3b1a3;
+  --line: rgba(232, 255, 232, 0.1); --line-strong: rgba(232, 255, 232, 0.2);
+  --accent: #8fcf9f; --on-accent: #0d2615; --accent-soft: #24392a; --brass: #6fb583;
+  --raised: #3e4a40;
+}
+[data-theme="coast"]:where([data-dark], [data-dark] *) {
+  --bg: #10151b; --card: #1a222b; --sunk: #27313c; --bar: rgba(16, 21, 27, 0.88);
+  --text: #e8eff6; --muted: #9fb0c0;
+  --line: rgba(226, 241, 255, 0.1); --line-strong: rgba(226, 241, 255, 0.2);
+  --accent: #8dc2f2; --on-accent: #08233b; --accent-soft: #1f3448; --brass: #5f9fd8;
+  --raised: #3b4855;
+}
+[data-theme="blossom"]:where([data-dark], [data-dark] *) {
+  --bg: #1a1315; --card: #271d20; --sunk: #35282c; --bar: rgba(26, 19, 21, 0.88);
+  --text: #f5e9ec; --muted: #b9a3a9;
+  --line: rgba(255, 230, 237, 0.1); --line-strong: rgba(255, 230, 237, 0.2);
+  --accent: #f2a3b8; --on-accent: #3d0f1d; --accent-soft: #432631; --brass: #dd829c;
+  --raised: #4f3d43;
+}
+/* These two are always dark, so they spell out every color. */
 [data-theme="charcoal"] {
   color-scheme: dark;
   --bg: #0e0f0f; --card: #1b1d1d; --sunk: #2a2d2d; --bar: rgba(14, 15, 15, 0.88);
@@ -472,7 +474,17 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .theme::after { content: ""; position: absolute; inset: -3px -3px auto; height: 82px; border-radius: 20px; pointer-events: none; }
 .theme:has(input:checked)::after { box-shadow: 0 0 0 2.5px var(--accent); }
 .theme:has(input:focus-visible)::after { box-shadow: 0 0 0 2.5px var(--accent), 0 0 0 5px var(--accent-soft); }
-.welcome .themes { width: 100%; margin-bottom: 26px; }
+/* Light, dark, or whatever the device is set to */
+.seg.modes { margin-top: 16px; }
+.seg__tab.mode { position: relative; display: flex; flex: 1 1 auto; align-items: center; justify-content: center; padding: 0 8px; font-size: 14.5px; white-space: nowrap; cursor: pointer; }
+.mode input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.mode:has(input:checked) { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgba(60, 46, 22, 0.14); }
+.mode:has(input:focus-visible) { outline: 2px solid var(--brass); outline-offset: 2px; }
+.modes:has(input:disabled) { opacity: 0.5; }
+.modes input:disabled { cursor: default; }
+.modenote { min-height: 20px; margin: 8px 4px 0; font-size: 13.5px; text-align: center; }
+.welcome .themes, .welcome .modes { width: 100%; }
+.welcome .modenote { margin-bottom: 14px; }
 
 /* ---------- fields ---------- */
 /* 16px everywhere: iPhones zoom the page when a smaller field takes focus. */
