@@ -39,7 +39,7 @@ export function recurringStarts(event, rangeStart, rangeEnd, rrulestr) {
 //   date   the day the series puts it on. Never changes, so RSVPs, sign-ups and
 //          reminders stay attached when one date moves.
 //   day    the day it is really on. Show this one.
-//   title, location, note   what to show for this date
+//   title, location, address, note   what to show for this date
 //   change the event_exceptions row if this date was changed, else null
 // Throws if event.rrule can't be parsed.
 export function occurrencesOf(event, rangeStart, rangeEnd, rrulestr) {
@@ -49,6 +49,8 @@ export function occurrencesOf(event, rangeStart, rangeEnd, rrulestr) {
     event, start, end, date, day: ymd(start), recurring: !!event.rrule, change: x,
     title: x?.override_title || event.title,
     location: x?.override_location ?? event.location ?? "",
+    // Another place for this date never borrows the usual place's address.
+    address: x?.override_address ?? (x?.override_location != null ? "" : event.address ?? ""),
     note: x?.override_description ?? event.description ?? "",
   });
   const usual = (s) => (length ? new Date(+s + length) : null);
