@@ -219,6 +219,7 @@ supabase/               SQL to run once, in numeric order
 scripts/                node scripts (VAPID, icons, reminder sender, dev server)
 .github/workflows/       deploy-pages.yml, reminders.yml
 docs/architecture.md     design decisions, data model, known limits
+docs/multiple-groups-plan.md  plan for supporting several groups (not scheduled)
 ```
 
 When you change `app.js` or `styles.css`, raise the build number in both `sw.js`
