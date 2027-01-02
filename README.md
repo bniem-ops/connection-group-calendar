@@ -101,7 +101,7 @@ npx supabase secrets set \
 `VAPID_*` are the same values as the reminder job (`SECRETS.local.txt`).
 `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` are injected automatically.
 
-Then fill `PROJECT_REF` and the same `WEBHOOK_SECRET` into `supabase/06_chat_push.sql`
+Then fill the same `WEBHOOK_SECRET` (and, for another project, the address) into `supabase/06_chat_push.sql`
 and run it (adds the `notify_chat` column + the trigger). Anyone who has tapped
 **Event reminders** now also gets a push per message; the chat has a bell
 toggle to opt out of just chat.
