@@ -52,6 +52,7 @@ import {
 import {
   icon, hydrateIcons, avatar, haptic, openSheet, closeSheet, toast, confirmSheet, askSheet, actionSheet,
 } from "./lib/ui.js";
+import { THEMES, chosenTheme, applyTheme, chooseTheme, paintSystemBar } from "./lib/themes.js";
 import { fieldsToInstant, ymd, zonedParts, formatTime, formatDateTime } from "./lib/tz.js";
 
 const $ = (s) => document.querySelector(s);
@@ -3449,8 +3450,27 @@ function refreshChatSwitch() {
   $("#me-chat-hint").textContent = on ? "A notification for each new message" : "Turn on event reminders first";
   refreshMuteBtn();
 }
+// The same picker sits in the welcome and under your picture.
+function drawThemePickers() {
+  $$(".js-themes").forEach((host, n) => host.replaceChildren(...THEMES.map((t) => {
+    const label = el("label", "theme"), input = el("input"), art = el("span", "theme__art");
+    input.type = "radio"; input.name = `theme-${n}`; input.value = t.id;
+    input.onchange = () => { chooseTheme(t.id); haptic(); markTheme(); };
+    art.dataset.theme = t.id;   // the preview wears the theme it offers
+    art.setAttribute("aria-hidden", "true");
+    art.append(el("span", "theme__aa", "Aa"), el("span", "theme__bar"));
+    label.append(input, art, el("span", "theme__name", t.name));
+    return label;
+  })));
+  markTheme();
+}
+function markTheme() {
+  const id = chosenTheme() || THEMES[0].id;
+  for (const i of $$(".js-themes input")) i.checked = i.value === id;
+}
 function openMe() {
   refreshMe();
+  markTheme();
   refreshRemindersButton();
   openSheet($("#dialog-me"));
 }
@@ -3611,7 +3631,7 @@ async function pickPersonToHelp() {
 }
 
 // ---------- welcome ----------
-// Once per device, right after joining: your name, then notifications. Anyone
+// Once per device, right after joining: your name, a theme, then notifications. Anyone
 // who joined before this existed and never gave a name sees it once too.
 const WELCOME_KEY = "gc.welcome";   // "due" after joining, "done" once seen
 function setWelcome(v) { try { localStorage.setItem(WELCOME_KEY, v); } catch { /* ignore */ } }
@@ -3632,11 +3652,14 @@ async function welcome() {
     return !!st && !st.subscribed;
   };
   const show = (step) => {
-    for (const s of ["name", "notify", "install"]) $(`#welcome-${s}`).hidden = s !== step;
+    for (const s of ["name", "theme", "notify", "install"]) $(`#welcome-${s}`).hidden = s !== step;
     dlg.setAttribute("aria-labelledby", `welcome-${step}-title`);
     openSheet(dlg);
     dlg.scrollTop = 0;
   };
+  // An iPhone's Home Screen app keeps its own settings and has its own welcome,
+  // so there the theme waits for that one.
+  const afterName = async () => { if (needsInstall || chosenTheme()) await after(); else show("theme"); };
   const after = async () => {
     if (needsInstall) { await fillInstallStep(named()); show("install"); }
     else if (await canOffer()) show("notify");
@@ -3644,7 +3667,8 @@ async function welcome() {
   };
 
   const closed = new Promise((resolve) => dlg.addEventListener("close", resolve, { once: true }));
-  $("#welcome-skip").onclick = after;
+  $("#welcome-skip").onclick = afterName;
+  $("#welcome-theme-go").onclick = after;
   $("#welcome-linked").onclick = enterDeviceCode;
   $("#welcome-later").onclick = $("#welcome-installed").onclick = () => closeSheet(dlg);
   $("#welcome-push").onclick = async (e) => {
@@ -3664,11 +3688,11 @@ async function welcome() {
       const taken = await checkName(name);
       if (taken) { msg.textContent = `“${taken}” is already taken. If that's you, use the button below. If not, add your last name or initial.`; return; }
       await saveName(name);
-      await after();
+      await afterName();
     } catch (err) { msg.textContent = friendly(err); }
     finally { go.disabled = false; }
   };
-  if (!named()) show("name"); else await after();
+  if (!named()) show("name"); else await afterName();
   if (dlg.open) await closed;
   setWelcome("done");
 }
@@ -3824,6 +3848,10 @@ function wireControls() {
     setTab(state.activeTab);
   });
   watchKeyboard();
+
+  applyTheme();
+  drawThemePickers();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paintSystemBar);
 
   const net = () => { $("#offline").hidden = navigator.onLine; };
   window.addEventListener("offline", net);

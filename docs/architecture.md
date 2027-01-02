@@ -61,6 +61,8 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 - Frontend imports `@supabase/supabase-js` and `rrule` from `public/vendor/` —
   no bundler. The service worker precaches the shell so it opens offline (data
   still needs network).
+- Themes are blocks of CSS variables in `public/styles.css`, listed in
+  `public/lib/themes.js`. The choice is kept on the device, not in the database.
 - The reminder job is plain Node, uses the **service role key** (bypasses RLS),
   and is safe to run repeatedly — `notification_log` has a unique constraint on
   `(event_id, occurrence_date, reminder_offset_minutes)`.
