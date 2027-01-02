@@ -10,8 +10,8 @@ export const THEMES = [
   { id: "garden", name: "Garden" },
   { id: "coast", name: "Coast" },
   { id: "blossom", name: "Blossom" },
-  { id: "modern", name: "Modern" },
-  { id: "midnight", name: "Midnight" },   // dark day and night
+  { id: "charcoal", name: "Charcoal" },   // dark day and night
+  { id: "midnight", name: "Midnight" },   // and so is this one
 ];
 const KEY = "gc.theme";   // also read in index.html, before the first paint
 
