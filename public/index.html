@@ -17,7 +17,7 @@
   <link rel="preload" href="fonts/cormorant-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
   <!-- The ?v= numbers must match CACHE in sw.js: an older cached script must
        never run against newer markup. test/shell.test.mjs checks this. -->
-  <link rel="stylesheet" href="styles.css?v=28" />
+  <link rel="stylesheet" href="styles.css?v=30" />
 </head>
 <body class="is-booting">
   <!-- Desktop chrome (>=1100px). On mobile each view carries its own header. -->
@@ -169,16 +169,17 @@
       <div class="sheet__body">
         <p id="form-msg" class="form-msg" role="alert"></p>
         <input id="f-title" class="composer__title" type="text" maxlength="200" placeholder="What's happening?" aria-label="Title" autocomplete="off" />
-        <div id="f-category-pills" class="pillrow" role="radiogroup" aria-label="Category"></div>
+        <p id="composer-note" class="muted" hidden></p>
+        <div id="f-category-pills" class="pillrow whole-only" role="radiogroup" aria-label="Category"></div>
         <input id="f-category" type="hidden" />
 
         <h3 class="sect">When</h3>
         <div class="group">
-          <label class="line"><span>All day</span><input id="f-allday" class="switch" type="checkbox" role="switch" /></label>
+          <label class="line whole-only"><span>All day</span><input id="f-allday" class="switch" type="checkbox" role="switch" /></label>
           <label class="line"><span>Date</span><input id="f-date" type="date" required /></label>
           <label class="line time-only"><span>Starts</span><input id="f-start" type="time" /></label>
           <label class="line time-only"><span>Ends</span><input id="f-end" type="time" /></label>
-          <label class="line"><span>Repeats</span>
+          <label class="line whole-only"><span>Repeats</span>
             <select id="f-freq">
               <option value="">Never</option>
               <option value="DAILY">Daily</option>
@@ -188,7 +189,7 @@
           </label>
           <label class="line repeat-only"><span id="f-interval-label">Every</span><input id="f-interval" type="number" inputmode="numeric" min="1" max="52" value="1" /></label>
           <label class="line repeat-only"><span>Until</span><input id="f-until" type="date" /></label>
-          <label class="line"><span>Reminder</span>
+          <label class="line whole-only"><span>Reminder</span>
             <select id="f-remind">
               <option value="">None</option>
               <option value="15">15 minutes before</option>
@@ -199,13 +200,15 @@
           </label>
         </div>
 
+        <div id="f-changes" class="whole-only"></div>
+
         <h3 class="sect">Details</h3>
         <label class="field"><span>Where</span><input id="f-location" type="text" maxlength="200" placeholder="Address or place" autocomplete="off" /></label>
         <label class="field"><span>Note to the group</span><textarea id="f-desc" rows="3" maxlength="2000" placeholder="What to read, what to bring, childcare&hellip;"></textarea></label>
-        <label class="field"><span>Photo link <span class="field__opt">(optional)</span></span><input id="f-photo" type="url" placeholder="https://" autocomplete="off" /></label>
+        <label class="field whole-only"><span>Photo link <span class="field__opt">(optional)</span></span><input id="f-photo" type="url" placeholder="https://" autocomplete="off" /></label>
 
-        <h3 class="sect">Ask the group</h3>
-        <div class="group">
+        <h3 class="sect whole-only">Ask the group</h3>
+        <div class="group whole-only">
           <label class="line"><span>RSVPs</span><input id="f-rsvp" class="switch" type="checkbox" role="switch" checked /></label>
           <label class="line"><span>Bring list</span><input id="f-bring" class="switch" type="checkbox" role="switch" /></label>
           <label class="line"><span>Sign-up sheet<small>Snack, meal train and so on</small></span><input id="f-signup" class="switch" type="checkbox" role="switch" /></label>
@@ -213,6 +216,7 @@
           <label class="line signup-only"><span>Spots each time</span><input id="f-signup-slots" type="number" inputmode="numeric" min="1" max="6" value="2" /></label>
         </div>
 
+        <button id="btn-reset-date" class="btn btn--big btn--danger-quiet" type="button" hidden>Undo changes to this date</button>
         <button id="btn-delete-event" class="btn btn--big btn--danger-quiet" type="button" hidden><span data-icon="trash" data-size="18"></span>Delete event</button>
       </div>
     </form>
@@ -259,10 +263,34 @@
       <h3 class="sect">The app</h3>
       <div class="rows">
         <button id="me-install" class="row" type="button" hidden><span data-icon="download" data-size="20"></span><span class="row__label">Install on this device</span><span data-icon="right" data-size="18"></span></button>
-        <button id="lnk-export" class="row" type="button"><span data-icon="calendar" data-size="20"></span><span class="row__label">Save events to my own calendar</span><span data-icon="right" data-size="18"></span></button>
+        <button id="lnk-subscribe" class="row" type="button"><span data-icon="calendar" data-size="20"></span><span class="row__label">Show these events in my own calendar</span><span data-icon="right" data-size="18"></span></button>
         <button class="row js-admin" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label js-admin-label">Admin sign in</span><span data-icon="right" data-size="18"></span></button>
       </div>
       <p id="me-tz" class="muted mefoot"></p>
+    </div>
+  </dialog>
+
+  <!-- Subscribe from a phone's own calendar app -->
+  <dialog id="dialog-subscribe" class="sheet" aria-labelledby="sub-title">
+    <div class="sheet__grab"></div>
+    <div class="sheet__bar">
+      <h2 id="sub-title" class="sheet__title sheet__title--left">In your own calendar</h2>
+      <button class="iconbtn" type="button" data-close aria-label="Close"><span data-icon="close"></span></button>
+    </div>
+    <div class="sheet__body">
+      <p>Group events show up next to your own, and changes come through by themselves.</p>
+      <div id="sub-buttons" class="subbtns">
+        <a id="sub-apple" class="btn btn--big btn--wide">Add to Apple Calendar</a>
+        <a id="sub-google" class="btn btn--big btn--wide" target="_blank" rel="noopener">Add to Google Calendar</a>
+        <button id="sub-copy" class="btn btn--big btn--wide" type="button"><span data-icon="copy" data-size="18"></span>Copy the link</button>
+      </div>
+      <p id="sub-android" class="muted subnote" hidden>If Google Calendar opens but doesn't ask to add it, copy the link and open it in Google Calendar on a computer, under Other calendars &gt; From URL. It then shows on your phone too.</p>
+      <p class="muted subnote">Your calendar app decides how often to check. Google can take a day to show a change, so look here for anything last minute.</p>
+      <p class="muted subnote">This link is yours alone. Anyone who has it can see the group's events, so don't post it. RSVPs, sign-ups and chat aren't in it.</p>
+      <div class="rows subnote">
+        <button id="lnk-export" class="row" type="button"><span data-icon="download" data-size="20"></span><span class="row__label">Save a one-time copy instead<small>A file that won't update</small></span></button>
+        <button id="sub-new" class="row" type="button"><span data-icon="lock" data-size="20"></span><span class="row__label">Make a new link<small>The old one stops working</small></span></button>
+      </div>
     </div>
   </dialog>
 
@@ -472,6 +500,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=28"></script>
+  <script type="module" src="app.js?v=30"></script>
 </body>
 </html>

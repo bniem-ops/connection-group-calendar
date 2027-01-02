@@ -98,13 +98,24 @@ export async function updateEventTiming(id, patch) {
   if (error) throw error;
 }
 
-export async function cancelOccurrence(eventId, occurrenceDate) {
+// Skip or change one date of a repeating event, leaving the rest alone.
+// change: { status: "cancelled" }, or { status: "modified", override_*: ... } with
+// null for anything that stays the same as the series.
+export async function changeOccurrence(eventId, occurrenceDate, change) {
+  const blank = { override_title: null, override_starts_at: null, override_ends_at: null, override_location: null };
   const { error } = await supabase
     .from("event_exceptions")
-    .upsert(
-      { event_id: eventId, occurrence_date: occurrenceDate, status: "cancelled" },
-      { onConflict: "event_id,occurrence_date" }
-    );
+    .upsert({ event_id: eventId, occurrence_date: occurrenceDate, ...blank, ...change },
+      { onConflict: "event_id,occurrence_date" });
+  if (error) throw error;
+}
+
+// Put one date back to what the series says.
+export async function resetOccurrence(eventId, occurrenceDate) {
+  const { error } = await supabase
+    .from("event_exceptions")
+    .delete()
+    .match({ event_id: eventId, occurrence_date: occurrenceDate });
   if (error) throw error;
 }
 

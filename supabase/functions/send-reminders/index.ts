@@ -1500,6 +1500,45 @@ function recurringStarts(event, rangeStart, rangeEnd, rrulestr) {
 RRULE:${event.rrule}`);
   return rule.between(new Date(+rangeStart - DAY_MS), new Date(+rangeEnd + DAY_MS), true).map(fromWall).filter((s) => s >= rangeStart && s < rangeEnd && (!event.recurrence_end || ymd(s) <= event.recurrence_end));
 }
+function occurrencesOf(event, rangeStart, rangeEnd, rrulestr) {
+  const first = new Date(event.starts_at);
+  const length = event.ends_at ? new Date(event.ends_at) - first : 0;
+  const make = (start, end, date, x = null) => ({
+    event,
+    start,
+    end,
+    date,
+    day: ymd(start),
+    recurring: !!event.rrule,
+    change: x,
+    title: x?.override_title || event.title,
+    location: x?.override_location ?? event.location ?? "",
+    note: x?.override_description ?? event.description ?? ""
+  });
+  const usual = (s) => length ? new Date(+s + length) : null;
+  if (!event.rrule) {
+    return first < rangeEnd && new Date(+first + length) >= rangeStart ? [make(first, usual(first), ymd(first))] : [];
+  }
+  const changes = new Map((event.exceptions || []).map((x) => [x.occurrence_date, x]));
+  const moved = (x) => x && x.status === "modified" && x.override_starts_at;
+  const out = [];
+  for (const s of recurringStarts(event, rangeStart, rangeEnd, rrulestr)) {
+    const date = ymd(s), x = changes.get(date);
+    if (x && (x.status === "cancelled" || moved(x))) continue;
+    out.push(make(s, usual(s), date, x));
+  }
+  for (const x of changes.values()) {
+    if (!moved(x)) continue;
+    const start = new Date(x.override_starts_at);
+    if (start < rangeStart || start >= rangeEnd || !usualStart(event, x.occurrence_date, rrulestr)) continue;
+    out.push(make(start, x.override_ends_at ? new Date(x.override_ends_at) : null, x.occurrence_date, x));
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+function usualStart(event, date, rrulestr) {
+  const [y, m2, d] = date.split("-").map(Number);
+  return recurringStarts(event, zonedTimeToInstant(y, m2, d), zonedTimeToInstant(y, m2, d + 1), rrulestr)[0] || null;
+}
 
 // scripts/reminders-core.mjs
 var LOOKBACK_MS = 90 * 60 * 1e3;
@@ -1520,22 +1559,12 @@ var timeInTz = (d) => new Intl.DateTimeFormat("en-US", {
   minute: "2-digit"
 }).format(d);
 function expand(event, rangeStart, rangeEnd) {
-  const start = new Date(event.starts_at);
-  const cancelled = new Set(
-    (event.exceptions || []).filter((x) => x.status === "cancelled").map((x) => x.occurrence_date)
-  );
-  let starts = [];
-  if (!event.rrule) {
-    if (start >= rangeStart && start < rangeEnd) starts = [start];
-  } else {
-    try {
-      starts = recurringStarts(event, rangeStart, rangeEnd, ce);
-    } catch (e) {
-      console.warn("bad rrule", event.id, e.message);
-      return [];
-    }
+  try {
+    return occurrencesOf(event, rangeStart, rangeEnd, ce);
+  } catch (e) {
+    console.warn("bad rrule", event.id, e.message);
+    return [];
   }
-  return starts.map((s) => ({ start: s, date: ymdInTz(s) })).filter((o) => !cancelled.has(o.date));
 }
 async function runReminders({ db: db2, send, now = /* @__PURE__ */ new Date() }) {
   const rangeStart = new Date(now.getTime() - 2 * 864e5);
@@ -1593,9 +1622,9 @@ async function runReminders({ db: db2, send, now = /* @__PURE__ */ new Date() })
   const deadEndpoints = /* @__PURE__ */ new Set();
   for (const item of due) {
     const { ev, occ, offset, key } = item;
-    const body = ev.all_day ? `${ymdInTz(occ.start)}${ev.location ? " \xB7 " + ev.location : ""}` : `${timeInTz(occ.start)}${ev.location ? " \xB7 " + ev.location : ""}`;
+    const body = ev.all_day ? `${ymdInTz(occ.start)}${occ.location ? " \xB7 " + occ.location : ""}` : `${timeInTz(occ.start)}${occ.location ? " \xB7 " + occ.location : ""}`;
     const payload = JSON.stringify({
-      title: ev.title,
+      title: occ.title,
       body,
       url: `${String(APP_URL).replace(/\/$/, "")}/?event=${ev.id}&date=${occ.date}`,
       tag: key
@@ -1627,7 +1656,7 @@ async function runReminders({ db: db2, send, now = /* @__PURE__ */ new Date() })
     );
     if (!ok && retryable) await db2.from("notification_log").delete().match(claim);
     else sentCount++;
-    console.log(`sent "${ev.title}" (${occ.date}, ${offset}m) to ${ok}/${subs.length}`);
+    console.log(`sent "${occ.title}" (${occ.date}, ${offset}m) to ${ok}/${subs.length}`);
   }
   if (deadEndpoints.size) {
     await db2.from("push_subscriptions").delete().in("endpoint", [...deadEndpoints]);

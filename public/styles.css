@@ -609,6 +609,9 @@ button, .viewhead, .topbar, .tabbar, .grid, .sheet__bar, .line > span { -webkit-
 .rdwho__m--on { background: var(--brass); }
 
 /* ---------- you, join, admin, categories ---------- */
+.subbtns { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
+.subbtns a { text-decoration: none; }
+.subnote { margin-top: 16px; font-size: 14px; }
 .mehead { display: flex; align-items: center; gap: 14px; padding: 4px 2px 0; }
 .mehead__mid { flex: 1; min-width: 0; }
 .mehead__name { font: 600 25px/1.1 var(--display); overflow-wrap: anywhere; }

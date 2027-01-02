@@ -178,6 +178,25 @@ re-running 13 or 16.
 Run `supabase/18_category_colors.sql` at any time. It only changes categories still on
 their original color; change any of them later in the app under Admin > Categories.
 
+### 17. Calendar subscriptions and single-date changes
+Do all three before deploying the app version that uses them:
+
+1. Run `supabase/21_calendar_feed.sql` (needs `16_devices.sql`).
+2. Edge Functions → Deploy a new function → via editor, named `calendar-feed`. Paste
+   `supabase/functions/calendar-feed/index.ts`, deploy, and turn off JWT verification.
+   It needs no secrets.
+3. Edge Functions → `send-reminders` → replace its code with the current
+   `supabase/functions/send-reminders/index.ts` and deploy. The older version would
+   remind people at the old time when a date moves.
+
+**Single dates:** open a date of a repeating event, tap Edit, then **Just this date**.
+Editing **Every date** lists the dates that differ, each with a way to put it back.
+
+**Subscribing:** tap your picture → **Show these events in my own calendar**. Everyone
+gets their own private link. It stops when they make a new one, or when their row is
+removed from `group_access`. Calendar apps choose how often to check: iPhones follow their
+Fetch New Data setting, and Google can take up to a day.
+
 ---
 
 ## Local development
@@ -232,5 +251,5 @@ See `docs/architecture.md` for the full list. The main ones:
 - **iPhone push** needs the app added to the Home Screen and permission granted;
   delivery is best-effort.
 - **Reminders go out within about 5 minutes** of their set time.
-- You can **cancel** a single occurrence of a recurring event ("Skip this date"),
-  but not edit just one occurrence — edit the whole series or delete + recreate.
+- **Changing one date** covers its title, day, time, place and note. Category, reminders,
+  RSVP and sign-up settings belong to the whole series.
