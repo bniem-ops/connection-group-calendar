@@ -71,7 +71,7 @@ test("calendar links are private and follow the person", async () => {
   const db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(`
     create role anon; create role authenticated; create role service_role;
-    create schema auth; create table auth.users (id uuid primary key);
+    create schema auth; create table auth.users (id uuid primary key, email text);
     create function auth.jwt() returns jsonb language sql stable as
       $$ select coalesce(nullif(current_setting('app.jwt', true), ''), '{}')::jsonb $$;
     create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt()->>'sub')::uuid $$;
@@ -80,11 +80,11 @@ test("calendar links are private and follow the person", async () => {
     alter default privileges in schema public grant all on functions to anon, authenticated;
     create publication supabase_realtime;`);
   // 06 and 14 need pg_net and pg_cron.
-  const files = (await readdir(dir)).filter((f) => /^(0[1-57-9]|1[0-35-8]|21)_/.test(f)).sort();
+  const files = (await readdir(dir)).filter((f) => /^(0[1-57-9]|1[0-35-9]|21)_/.test(f)).sort();
   for (const f of files) await db.exec(await sql(f));
   await db.exec(await sql("21_calendar_feed.sql"));   // safe to re-run
   await db.exec(`
-    insert into auth.users values ('${SAM}'),('${LAPTOP}'),('${STRANGER}'),('${BOSS}');
+    insert into auth.users (id) values ('${SAM}'),('${LAPTOP}'),('${STRANGER}'),('${BOSS}');
     insert into admins values ('boss@example.com');
     insert into members (user_id, display_name) values ('${SAM}','Sam'),('${LAPTOP}','Sam L');
     insert into group_access (user_id) values ('${SAM}'),('${LAPTOP}');

@@ -79,6 +79,7 @@ real enforcement; `ADMIN_EMAILS` in `config.js` only controls what the UI offers
 | `reading_plans`, `reading_plan_days` | any number of plans, one passage per day | a day's date is `starts_on + day_index - 1`; hiding a week after the end is client-side |
 | `reading_plan_members` | who joined which plan | you add/remove only yourself; admins can remove anyone |
 | `readings` | passages people logged | `plan_id` + `plan_day` count it toward a plan; `kind='reflection'` is a post about a whole plan and never counts as a day read |
+| `messages` | group chat | `reply_to` is the message it answers; `photo_path` names a file in the private `chat-photos` bucket (`<person id>/<random>.jpg`), always downloaded with the person's own sign-in, never by link |
 | `linked_devices`, `link_codes` | which person a browser acts as; one-time codes | no client access; only through the functions in `16_devices.sql` |
 | `admins` | allowlisted emails | readable/writable only by admins |
 
@@ -101,6 +102,8 @@ wall-clock time in `GROUP_TIMEZONE` for all display and entry (`lib/tz.js`).
 - A calendar link works without signing in, so its 64-character key is the secret. It
   returns event details only, and the key's owner must still have group access. The
   `calendar-feed` function holds no secrets; the database does the checking.
+- After `19_removed_members.sql`, losing access also sets `push_subscriptions.active` to
+  false, and joining again sets it back. Both senders only use active rows.
 
 - Anon key ships in the client (by design). RLS is the protection.
 - Public `SELECT` on `categories`, `events`, `event_reminders`, `event_exceptions`.

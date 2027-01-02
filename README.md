@@ -138,6 +138,10 @@ link) before they can read anything; people already using the app keep access.
 The script's result shows the code. Admins can also copy the link or change the
 code from **Admin** (behind your picture, top right) in the app.
 
+To remove someone, change the code, then delete their row from `group_access`. Run
+`supabase/19_removed_members.sql` once (after `16_devices.sql`) so that this also stops
+chat messages and reminders on their devices. Its result lists everyone who has access.
+
 ### 12. Reading plans + reactions
 Run `supabase/11_reading_plan.sql` (needs `09_scripture.sql` first), then
 `supabase/15_reading_plans.sql` (needs `13_group_access.sql`; run it before
@@ -178,7 +182,14 @@ re-running 13 or 16.
 Run `supabase/18_category_colors.sql` at any time. It only changes categories still on
 their original color; change any of them later in the app under Admin > Categories.
 
-### 17. Calendar subscriptions and single-date changes
+### 17. Replies and photos in chat
+Run `supabase/20_chat_replies_photos.sql` after `16_devices.sql`, before deploying the app
+version that uses it. It creates a private `chat-photos` storage bucket that only people in
+the group can read. The app shrinks photos before sending, and uploads stop at 900 MB to
+stay inside the free plan's 1 GB. The script's result shows how much is used, so re-run it
+to check. Deleting a message deletes its photo.
+
+### 18. Calendar subscriptions and single-date changes
 Do all three before deploying the app version that uses them:
 
 1. Run `supabase/21_calendar_feed.sql` (needs `16_devices.sql`).

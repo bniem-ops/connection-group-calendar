@@ -15,8 +15,11 @@ import { calendarUrl, calendarWorks, appleLink, googleLink } from "./lib/feed.js
 import {
   fetchMessages, sendMessage, removeMessage, subscribeMessages,
   fetchReactions, addReaction, removeReaction,
-  fetchMe, markRead, setMuted,
+  fetchMe, markRead, setMuted, fetchMessagesById, PHOTO_BODY,
 } from "./lib/chat.js";
+import {
+  shrinkPhoto, newPhotoPath, uploadPhoto, heldPhoto, holdPhoto, dropPhoto, loadPhoto,
+} from "./lib/photos.js";
 import { monthGridDays, weekOf, addDays, usualTime } from "./lib/calendar.js";
 import {
   fetchReadings, addReading, updateReading, deleteReading, subscribeReadings,
@@ -105,6 +108,9 @@ const state = {
     loaded: false, msgs: [], reax: [], unsub: null,
     muted: false, lastReadAt: null,
     attach: null,            // draft: { eventId, occurrenceDate }
+    replyTo: null,           // draft: the message being answered
+    photo: null,             // draft: { blob, w, h, url }, or { busy } while it's made smaller
+    quoted: new Map(),       // answered messages further back than msgs; null = gone
     seen: null,              // ids already drawn, so only new messages animate
   },
   reading: {
@@ -2166,9 +2172,10 @@ function chatDayLabel(dstr, d) {
 
 function mergeMsg(row) {
   let i = state.chat.msgs.findIndex((m) => m.id === row.id);
-  if (i < 0) i = state.chat.msgs.findIndex((m) => m._pending && m.user_id === row.user_id && m.body === row.body);
+  if (i < 0) i = state.chat.msgs.findIndex((m) => (m._pending || m._failed) && m.user_id === row.user_id && m.body === row.body &&
+    (m.photo_path || null) === (row.photo_path || null) && (m.reply_to || null) === (row.reply_to || null));
   if (i >= 0) {
-    state.chat.msgs[i] = { ...state.chat.msgs[i], ...row, _pending: false };
+    state.chat.msgs[i] = { ...state.chat.msgs[i], ...row, _pending: false, _failed: false };
     if (state.chat.seen) state.chat.seen.add(row.id);   // the saved copy of a sent message shouldn't animate again
   } else state.chat.msgs.push(row);
   state.chat.msgs.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
@@ -2179,6 +2186,7 @@ function renderChatLog(toBottom) {
   const log = $("#chat-log");
   const atBottom = toBottom || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   const prevTop = log.scrollTop;
+  photosInView.disconnect();
   log.innerHTML = "";
   if (!state.chat.loaded && !state.chat.msgs.length) {
     for (const w of [62, 44, 70, 38]) { const s = el("div", "skel"); s.style.cssText = `height:44px;width:${w}%;margin:0 0 12px;flex:none`; log.appendChild(s); }
@@ -2250,6 +2258,159 @@ function reaxFor(id) {
   }));
 }
 
+// ---- replies ----
+const hasText = (m) => !(m.photo_path && m.body === PHOTO_BODY);
+const senderOf = (m) => m.display_name || state.members.get(m.user_id) || "Someone";
+const findMsg = (id) => state.chat.msgs.find((m) => m.id === id) || state.chat.quoted.get(id) || null;
+
+function quoteBox(tag, m) {
+  const q = el(tag, "quote");
+  if (m) q.appendChild(el("b", null, m.user_id === state.myUserId ? "You" : senderOf(m)));
+  const text = !m ? "Earlier message" : m.deleted_at ? "Message removed" :
+    !hasText(m) ? "Photo" : isMediaUrl(m.body.trim()) ? "Picture" : m.body;
+  q.appendChild(el("span", "quote__text", text));
+  return q;
+}
+
+// Fetch the answered messages that are further back than what's loaded.
+async function loadQuoted() {
+  const c = state.chat;
+  const need = [...new Set(c.msgs.map((m) => m.reply_to).filter((id) => id && !c.quoted.has(id) && !c.msgs.some((m) => m.id === id)))];
+  for (let i = 0; i < need.length; i += 100) {
+    const ids = need.slice(i, i + 100);
+    try {
+      const rows = new Map((await fetchMessagesById(ids)).map((m) => [m.id, m]));
+      for (const id of ids) c.quoted.set(id, rows.get(id) || null);
+    } catch { return; }   // tried again on the next load
+  }
+  if (need.length && onChatTab()) renderChatLog();
+}
+
+// Go to the answered message, reading further back if it isn't loaded yet.
+let jumping = false;
+async function jumpToMsg(id) {
+  if (jumping) return;
+  jumping = true;
+  try {
+    const there = () => state.chat.msgs.some((m) => m.id === id);
+    while (!there() && state.chat.more) {
+      const n = state.chat.msgs.length;
+      await loadEarlier();
+      if (state.chat.msgs.length === n) break;
+    }
+    const node = there() && onChatTab() && $(`#chat-log [data-id="${id}"]`);
+    if (!node) { toast("Couldn't open that message", { kind: "error" }); return; }
+    node.scrollIntoView({ block: "center" });
+    replay(node, "msg--flash");
+  } finally { jumping = false; }
+}
+
+function startReply(m) {
+  state.chat.replyTo = m;
+  renderDraftReply();
+  $("#chat-input").focus();
+}
+function clearReply() { state.chat.replyTo = null; renderDraftReply(); }
+function renderDraftReply() {
+  const host = $("#draft-reply"), m = state.chat.replyTo;
+  host.innerHTML = "";
+  host.hidden = !m;
+  if (m) host.append(quoteBox("div", m), iconBtn("close", "Don't reply to this message", clearReply, 18));
+}
+
+// ---- photos ----
+// Only photos scrolled near are downloaded, to go easy on everyone's data.
+const photosInView = new IntersectionObserver((list) => {
+  for (const e of list) if (e.isIntersecting) { photosInView.unobserve(e.target); fillPhoto(e.target); }
+}, { root: $("#chat-log"), rootMargin: "400px 0px" });
+
+async function fillPhoto(box) {
+  const path = box.dataset.path;
+  try {
+    const url = heldPhoto(path) || (await loadPhoto(path));
+    const img = el("img");
+    img.alt = "";
+    img.src = url;
+    box.replaceChildren(img);
+    delete box.dataset.failed;
+  } catch {
+    box.dataset.failed = "1";
+    box.replaceChildren(el("span", "photo__msg", "Couldn't load this photo. Tap to try again"));
+  }
+}
+
+function photoBox(m) {
+  const box = btn("photo", "", () => {
+    if (box.dataset.failed) fillPhoto(box);
+    else if (!m._pending && !m._failed && heldPhoto(m.photo_path)) openPhoto(m);
+  });
+  const ratio = Math.min(2.5, Math.max(0.5, (m.photo_w || 4) / (m.photo_h || 3)));
+  box.style.width = `${Math.round(Math.min(260, 300 * ratio))}px`;
+  box.style.aspectRatio = String(ratio);
+  box.dataset.path = m.photo_path;
+  box.setAttribute("aria-label", `Photo from ${m.user_id === state.myUserId ? "you" : senderOf(m)}`);
+  if (heldPhoto(m.photo_path)) fillPhoto(box); else photosInView.observe(box);
+  return box;
+}
+
+function openPhoto(m) {
+  const dlg = $("#photo-view");
+  const at = new Date(m.created_at);
+  $("#photo-who").textContent = `${m.user_id === state.myUserId ? "You" : senderOf(m)} · ${chatDayLabel(ymd(at), at)}, ${formatTime(at)}`;
+  $("#photo-full").src = heldPhoto(m.photo_path);
+  $("#photo-full").alt = hasText(m) ? m.body : "Photo";
+  $("#photo-close").onclick = () => dlg.close();
+  $("#photo-reply").onclick = () => { dlg.close(); startReply(m); };
+  $("#photo-more").onclick = () => { dlg.close(); openMsgActions(m); };
+  dlg.showModal();
+}
+
+async function savePhoto(m) {
+  try {
+    const url = await loadPhoto(m.photo_path);
+    const file = new File([await (await fetch(url)).blob()], `group-photo-${ymd(new Date(m.created_at))}.jpg`, { type: "image/jpeg" });
+    // Phones: the share sheet is how a picture gets into Photos.
+    if (navigator.maxTouchPoints && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    const a = el("a");
+    a.href = url; a.download = file.name;
+    a.click();
+  } catch (e) { if (e.name !== "AbortError") toast("Couldn't save that photo", { kind: "error" }); }
+}
+
+async function pickPhoto(file) {
+  if (!file) return;
+  clearPhoto();
+  const mine = state.chat.photo = { busy: true };
+  renderDraftPhoto();
+  setSendReady();
+  try {
+    const p = await shrinkPhoto(file);
+    if (state.chat.photo !== mine) return;   // removed or replaced meanwhile
+    state.chat.photo = { ...p, url: URL.createObjectURL(p.blob) };
+  } catch (e) {
+    console.warn(e);
+    if (state.chat.photo !== mine) return;
+    state.chat.photo = null;
+    toast("This device can't open that file as a photo. Try a JPEG or PNG.", { kind: "error" });
+  }
+  renderDraftPhoto();
+  setSendReady();
+}
+function clearPhoto() {
+  if (state.chat.photo && state.chat.photo.url) URL.revokeObjectURL(state.chat.photo.url);
+  state.chat.photo = null;
+  renderDraftPhoto();
+  setSendReady();
+}
+function renderDraftPhoto() {
+  const host = $("#draft-photo"), p = state.chat.photo;
+  host.innerHTML = "";
+  host.hidden = !p;
+  if (!p) return;
+  if (p.url) { const img = el("img", "draftcard__thumb"); img.src = p.url; img.alt = ""; host.appendChild(img); }
+  host.append(el("span", "draftcard__mid", p.busy ? "Getting the photo ready" : "Photo ready to send"), iconBtn("close", "Don't send this photo", clearPhoto, 18));
+}
+
 const QUICK_REAX = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 
 async function toggleReax(id, emoji) {
@@ -2291,8 +2452,14 @@ function renderMsg(m, first, last) {
     bubble.textContent = "Message removed";
     col.appendChild(bubble);
   } else {
-    renderBody(bubble, m.body);
-    col.appendChild(bubble);
+    if (m.reply_to) {
+      const q = quoteBox("button", findMsg(m.reply_to));
+      q.type = "button";
+      q.onclick = () => jumpToMsg(m.reply_to);
+      col.appendChild(q);
+    }
+    if (m.photo_path) col.appendChild(photoBox(m));
+    if (hasText(m)) { renderBody(bubble, m.body); col.appendChild(bubble); }
     if (m.attached_event_id) col.appendChild(attachedEventCard(m.attached_event_id, m.attached_occurrence_date));
     if (settled) {
       bubble.tabIndex = 0;
@@ -2307,14 +2474,30 @@ function renderMsg(m, first, last) {
   else if (last) col.appendChild(el("span", "msg__time", m._pending ? "Sending" : formatTime(new Date(m.created_at)) + (m.edited_at ? " · edited" : "")));
   return wrap;
 }
+// Apply a change made to a message, wherever it's shown.
+function markGone(id, row) {
+  for (const m of [state.chat.msgs.find((x) => x.id === id), state.chat.quoted.get(id)]) {
+    if (!m) continue;
+    if (row.deleted_at && m.photo_path) { dropPhoto(m.photo_path); m.photo_path = null; }
+    m.body = row.body; m.deleted_at = row.deleted_at;
+    if ("edited_at" in row) m.edited_at = row.edited_at;
+  }
+  if (state.chat.replyTo && state.chat.replyTo.id === id && row.deleted_at) clearReply();
+}
 function openMsgActions(m) {
   const mine = m.user_id === state.myUserId;
-  const items = [{ label: "Copy text", icon: "copy", onPick: async () => {
+  const items = [{ label: "Reply", icon: "reply", onPick: () => startReply(m) }];
+  if (hasText(m)) items.push({ label: "Copy text", icon: "copy", onPick: async () => {
     try { await navigator.clipboard.writeText(m.body); toast("Copied"); } catch { toast("Couldn't copy on this device", { kind: "error" }); }
-  } }];
+  } });
+  if (m.photo_path) items.push({ label: "Save photo", icon: "download", onPick: () => savePhoto(m) });
   if (mine || state.isAdmin) items.push({ label: "Delete message", icon: "trash", danger: true, onPick: async () => {
     if (!(await confirmSheet({ title: "Delete this message?", body: "It's removed for everyone.", confirm: "Delete", danger: true }))) return;
-    try { await removeMessage(m.id); m.deleted_at = new Date().toISOString(); m.body = "[removed]"; renderChatLog(); }
+    try {
+      await removeMessage(m.id, m.photo_path);
+      markGone(m.id, { body: "[removed]", deleted_at: new Date().toISOString() });
+      renderChatLog();
+    }
     catch (e) { oops(e); }
   } });
   actionSheet({
@@ -2372,6 +2555,7 @@ async function loadEarlier() {
     const fromEnd = log.scrollHeight - log.scrollTop;
     renderChatLog();
     log.scrollTop = log.scrollHeight - fromEnd;
+    loadQuoted();
   } catch (e) {
     if (b) { b.disabled = false; b.textContent = "Couldn't load. Tap to try again"; }
     console.warn(e);
@@ -2392,6 +2576,7 @@ async function loadChat() {
     state.chat.loaded = true;
     if (me) { state.chat.muted = !!me.chat_muted; state.chat.lastReadAt = me.last_read_at; }
     await reloadReax();
+    loadQuoted();
   } catch (e) {
     console.warn("chat load failed", e);
     if (!state.chat.loaded && onChatTab()) {
@@ -2416,13 +2601,12 @@ function startChatRealtime() {
       }
       row.display_name = state.members.get(row.user_id) || null;
       mergeMsg(row);
+      loadQuoted();
       if (onChatTab()) { renderChatLog(); markReadNow(); }
       else { updateUnread(); }
     },
     onUpdate: (row) => {
-      const m = state.chat.msgs.find((x) => x.id === row.id);
-      if (!m) return;
-      m.body = row.body; m.edited_at = row.edited_at; m.deleted_at = row.deleted_at;
+      markGone(row.id, row);
       if (onChatTab()) renderChatLog();
     },
     onReactionAdd: async (r) => {
@@ -2491,42 +2675,49 @@ async function setChatMuted(next) {
 // ---- send ----
 async function sendChat() {
   const input = $("#chat-input");
-  const body = input.value.trim();
-  if (!body) return;
+  const c = state.chat;
+  if (!sendReady()) return;
   if (!(await ensureMember())) { toast("Add your name so the group knows who's talking."); return; }
-  const attach = state.chat.attach;
+  if (!sendReady()) return;   // changed while the name was being asked for
+  const body = input.value.trim() || PHOTO_BODY;
+  const { attach, replyTo, photo } = c;
+  const extra = {};
+  if (replyTo) extra.reply_to = replyTo.id;
+  if (photo) {
+    Object.assign(extra, { photo_path: newPhotoPath(state.myUserId), photo_w: photo.w, photo_h: photo.h });
+    holdPhoto(extra.photo_path, photo.blob);
+  }
   input.value = "";
   input.style.height = "";
   clearAttach();
+  clearReply();
+  clearPhoto();
   const temp = {
     id: `temp-${Date.now()}`, body, created_at: new Date().toISOString(),
     user_id: state.myUserId, display_name: state.members.get(state.myUserId) || "You",
     attached_event_id: attach ? attach.eventId : null,
     attached_occurrence_date: attach ? attach.occurrenceDate : null,
-    _pending: true, _attach: attach,
+    ...extra,
+    _pending: true, _attach: attach, _extra: extra, _blob: photo ? photo.blob : null,
   };
-  state.chat.msgs.push(temp);
+  c.msgs.push(temp);
   renderChatLog(true);
-  setSendReady();
-  try {
-    const saved = await sendMessage(state.myUserId, body, attach);
-    mergeMsg({ ...saved, display_name: state.members.get(state.myUserId) || null });
-    renderChatLog();
-    markReadNow();
-  } catch (e) {
-    temp._pending = false; temp._failed = true;
-    renderChatLog();
-    console.warn(e);
-  }
+  await deliver(temp);
 }
 
-async function retrySend(m) {
-  m._failed = false; m._pending = true;
-  renderChatLog();
+async function deliver(m) {
   try {
-    const saved = await sendMessage(state.myUserId, m.body, m._attach);
+    if (m._blob) {
+      try { await uploadPhoto(m.photo_path, m._blob); }
+      catch (e) {
+        toast("The photo didn't upload. If this keeps happening, the group's photo space may be full.", { kind: "error" });
+        throw e;
+      }
+      m._blob = null;
+    }
+    const saved = await sendMessage(state.myUserId, m.body, m._attach, m._extra);
     Object.assign(m, saved, { _pending: false, _failed: false });
-    mergeMsg({ ...m, display_name: state.members.get(state.myUserId) || null });
+    mergeMsg({ ...saved, display_name: state.members.get(state.myUserId) || null });
     renderChatLog();
     markReadNow();
   } catch (e) {
@@ -2536,8 +2727,18 @@ async function retrySend(m) {
   }
 }
 
+function retrySend(m) {
+  m._failed = false; m._pending = true;
+  renderChatLog();
+  return deliver(m);
+}
+
+function sendReady() {
+  const p = state.chat.photo;
+  return p ? !p.busy : !!$("#chat-input").value.trim();
+}
 function setSendReady() {
-  $("#chat-send").disabled = !$("#chat-input").value.trim();
+  $("#chat-send").disabled = !sendReady();
 }
 
 // ---- attached-event card ----
@@ -3602,9 +3803,22 @@ function wireControls() {
     $("#chat-jump").hidden = !far();
     if (log.scrollTop < 200 && far() && !$(".chatlog__more")?.textContent.startsWith("Couldn't")) loadEarlier();
   }, { passive: true });
+  // A draft card or a taller message box takes room from the log. Stay at the newest message.
+  let logH = 0;
+  new ResizeObserver(() => {
+    const lost = logH - log.clientHeight;
+    logH = log.clientHeight;
+    if (lost > 0 && log.scrollHeight - log.scrollTop - log.clientHeight < lost + 60) log.scrollTop = log.scrollHeight;
+  }).observe(log);
   $("#chat-jump").onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: SMOOTH });
   $("#chat-emoji").onclick = toggleEmojiPop;
   $("#attach-open").onclick = openAttachPicker;
+  $("#photo-open").onclick = () => $("#photo-input").click();
+  $("#photo-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; pickPhoto(f); };
+  input.addEventListener("paste", (e) => {
+    const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/"));
+    if (f) { e.preventDefault(); pickPhoto(f); }
+  });
   document.addEventListener("click", (e) => {
     const pop = $("#emoji-pop");
     if (!pop.hidden && !pop.contains(e.target) && !e.target.closest("#chat-emoji")) pop.hidden = true;
