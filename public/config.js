@@ -8,9 +8,10 @@
 // Supabase dashboard > Project Settings > API > Project URL
 export const SUPABASE_URL = "https://lrsekqkvxrxxotpxdaym.supabase.co";
 
-// Supabase "anon" public key (NOT the service role key).
-// Supabase dashboard > Project Settings > API > Project API keys > anon public
-export const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imxyc2VrcWt2eHJ4eG90cHhkYXltIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM4ODE0OTYsImV4cCI6MjA5OTQ1NzQ5Nn0.dZR3JyYEZJ67meWg-HURWJj68Gx0q4diYNFaouOTkDQ";
+// Supabase publishable key (sb_publishable_..., NOT the secret one). It replaced
+// the old "anon" key and is meant to be public.
+// Supabase dashboard > Project Settings > API Keys
+export const SUPABASE_ANON_KEY = "sb_publishable_yXHcvSIIi7a1ZnUZ0Qj1DA_Kl0HuDH5";
 
 // VAPID public key for Web Push. Run `npm run gen:vapid` and paste the
 // "Public key" it prints here.
